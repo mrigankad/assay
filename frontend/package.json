@@ -20,7 +20,7 @@
         "react-dropzone": "^14.2.0",
         "react-hot-toast": "^2.4.1",
         "react-markdown": "^9.0.0",
-        "react-router-dom": "^6.22.0",
+        "react-router-dom": "^7.18.8",
         "remark-gfm": "^4.0.0",
         "zustand": "^4.5.0"
     },
@@ -38,6 +38,6 @@
         "tailwindcss": "^4.0.0",
         "typescript": "~5.5.3",
         "typescript-eslint": "^8.3.0",
-        "vite": "^5.4.2"
+        "vite": "^6.4.6"
     }
 }
