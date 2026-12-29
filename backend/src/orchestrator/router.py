@@ -32,7 +32,9 @@ class RouteDecision:
 
 _GREETING = re.compile(r"^\s*(hi|hello|hey|thanks?|thank you|good (morning|afternoon|evening)|ok|okay|bye)\b(\s+(there|assay|again|you|a lot|very much|so much))?[\s!.?]*$", re.I)
 _SMALLTALK = re.compile(r"\b(who are you|what can you do|your name|how are you|help me|what is this)\b", re.I)
-_ACTION = re.compile(r"^\s*(please\s+)?(send|email|forward|schedule|book|delete|remove|update|edit|create a ticket|approve|pay|purchase|order|post|publish)\b", re.I)
+_ACTION = re.compile(r"^\s*(please\s+)?(send|email|forward|schedule|book|delete|remove|update|edit|create a ticket|approve|pay|purchase|order|post|publish)"
+                     # the verb must act on something: "delete the file", not "delete requests under GDPR" or "order of precedence"
+                     r"\s+(the|a|an|this|that|these|those|my|our|your|his|her|their|all|it|him|them|me|us|everyone|to|[\w.+-]+@[\w-]+)\b", re.I)
 _DATA = re.compile(r"\b(revenue|sales|orders?|customers?|invoices?|kpis?|units sold|headcount|churn|margin|"
                    r"last (month|quarter|week|year)|this (month|quarter|year|week)|yesterday|year to date|ytd|"
                    r"sum of|count of|total of|average|top \d+|how many|how much|by (region|month|quarter|customer|product|plant))\b", re.I)
@@ -109,7 +111,7 @@ class QueryRouter:
             return RouteDecision(Intent.CLARIFICATION, 1.0, "empty query", "chat")
         if _GREETING.match(q) or (_SMALLTALK.search(q) and word_count <= 8):
             return RouteDecision(Intent.CHAT, 0.95, "greeting / small talk", "chat", keywords=keywords)
-        if _ACTION.match(q):
+        if _ACTION.match(q) and not q.endswith("?"):
             return RouteDecision(Intent.ACTION, 0.8, "imperative request for a side effect", qt, keywords=keywords)
         if word_count == 1 and not _DOC_HINT.search(q) and len(q) < 4:
             return RouteDecision(Intent.CLARIFICATION, 0.7, "single short token", "lookup", keywords=keywords)
@@ -133,7 +135,7 @@ class QueryRouter:
         if not self.use_llm:
             return decision or RouteDecision(Intent.KNOWLEDGE, 0.5, "default", classify_query_type(query), keywords=extract_keywords(query))
         try:
-            data = await self.llm.generate_json(ROUTER_PROMPT.format(query=query), max_tokens=120, fast=True, usage=usage)
+            data = await self.llm.generate_json(ROUTER_PROMPT.replace("{query}", query), max_tokens=120, fast=True, usage=usage)
             intent = Intent(str(data.get("intent", "KNOWLEDGE")).upper())
             qt = classify_query_type(query)
             return RouteDecision(intent, float(data.get("confidence", 0.6)), str(data.get("reason", "")), qt,

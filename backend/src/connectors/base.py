@@ -115,6 +115,8 @@ def ext_of(name: str, content_type: Optional[str] = None) -> str:
     return {
         "application/pdf": "pdf",
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+        "application/vnd.openxmlformats-officedocument.presentationml.presentation": "pptx",
         "text/html": "html", "application/xhtml+xml": "html",
         "text/markdown": "md", "text/plain": "txt", "text/csv": "csv",
     }.get(ct, name.rsplit(".", 1)[-1].lower() if "." in name else "")

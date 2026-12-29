@@ -6,16 +6,12 @@ import {
     type CatalogProvider, type DetectedProvider, type RoleAssignment,
 } from '@/services/providers';
 
-const ROLE_META: Record<string, { label: string; icon: string; hint: string }> = {
-    planner: { label: 'Planner', icon: 'planner', hint: 'Splits a question into hops' },
-    search: { label: 'Search', icon: 'search', hint: 'Rewrites queries, picks sources' },
-    expert: { label: 'Experts', icon: 'expert', hint: 'Domain personas' },
-    verifier: { label: 'Verifier', icon: 'verify', hint: 'Checks every claim' },
-    browser: { label: 'Browser', icon: 'web', hint: 'Reads the web when asked' },
-    vision: { label: 'Vision parse', icon: 'bbox', hint: 'Tables, charts, scans' },
-    synthesis: { label: 'Writer', icon: 'ask', hint: 'Writes the cited answer' },
-    embed: { label: 'Embeddings', icon: 'collection', hint: 'Vectors for search' },
-    rerank: { label: 'Rerank', icon: 'reports', hint: 'Orders evidence' },
+const ROLE_META: Record<string, { label: string; hint: string }> = {
+    synthesis: { label: 'Writer', hint: 'Writes the answer' },
+    planner: { label: 'Page finder', hint: 'Plans searches and picks the pages to read' },
+    verifier: { label: 'Second reader', hint: 'Checks each sentence against its page' },
+    embed: { label: 'Search by meaning', hint: 'Finds passages that use other words' },
+    rerank: { label: 'Reranker', hint: 'Puts the best passages first' },
 };
 
 const KIND_LABEL: Record<string, string> = {
@@ -44,8 +40,8 @@ function modelLabel(model: string) {
 }
 
 const MISSING_HINT: Record<string, string> = {
-    embed: 'Needs an embedding key (Gemini, OpenAI, Jina…)',
-    rerank: 'Optional: answers keep fusion order without a reranker',
+    embed: 'None. Search goes by keywords.',
+    rerank: 'None. This one is optional.',
 };
 
 function viaLabel(via: string) {
@@ -103,8 +99,7 @@ export function ModelsPage() {
             <div className="mx-auto flex max-w-[1180px] flex-col gap-8 px-6 py-9 lg:px-12">
                 <header className="flex flex-wrap items-end justify-between gap-4">
                     <div className="flex flex-col gap-2">
-                        <span className="text-[13px] text-body">Workspace · Models</span>
-                        <h1 className="font-display text-[34px] font-bold leading-none text-ink">Connections and roles</h1>
+                        <h1 className="font-display text-[34px] font-semibold leading-none text-ink">Models</h1>
                     </div>
                     <button onClick={() => load(true)} disabled={loading}
                         className="flex h-9 items-center gap-2 rounded-[10px] bg-ink px-3.5 text-sm font-medium text-white disabled:opacity-60">
@@ -117,7 +112,7 @@ export function ModelsPage() {
                     <div className="rounded-xl border border-dropped/30 bg-dropped/5 px-4 py-3 text-sm text-dropped">{error}</div>
                 )}
 
-                <div className="grid gap-7 lg:grid-cols-[440px_1fr]">
+                <div className="grid gap-7 lg:grid-cols-[400px_1fr]">
                     {/* Connections found on this machine */}
                     <section className="flex flex-col gap-2">
                         <span className="pb-1 text-xs font-semibold text-body">
@@ -134,7 +129,7 @@ export function ModelsPage() {
                                 </div>
                                 {p.enabled
                                     ? <span className="flex items-center gap-1 text-xs font-semibold text-assay"><Icon name="check" className="h-3.5 w-3.5" />Ready</span>
-                                    : <span className="flex items-center gap-1 text-xs font-semibold text-conflict" title={p.risk ?? ''}><Icon name="lock" className="h-3.5 w-3.5" />Opt in</span>}
+                                    : <span className="flex items-center gap-1 text-xs font-semibold text-conflict" title={p.risk ?? ''}><Icon name="lock" className="h-3.5 w-3.5" />Off</span>}
                             </div>
                         ))}
                         {!loading && found.length <= 1 && (
@@ -150,33 +145,24 @@ export function ModelsPage() {
                         </button>
                     </section>
 
-                    {/* Role routing */}
-                    <section className="flex min-w-0 flex-col gap-2 rounded-2xl bg-bench p-5">
-                        <div className="flex items-center justify-between pb-1.5">
-                            <span className="text-xs font-semibold text-body">Model per agent role · auto</span>
-                            <span className="text-xs text-body">Override with ASSAY_MODEL_&lt;ROLE&gt;</span>
-                        </div>
+                    {/* Which model does which job */}
+                    <section className="min-w-0 text-sm">
+                        <div className="border-b border-ink pb-2.5 text-[13px] font-semibold">Which model does what</div>
                         {ROLE_ORDER.map((role) => {
                             const meta = ROLE_META[role];
                             const a = roles[role];
-                            const isVerifier = role === 'verifier';
                             return (
-                                <div key={role} className={clsx('flex items-center gap-3 rounded-[10px] bg-paper px-3.5 py-2.5',
-                                    isVerifier && 'ring-[1.5px] ring-assay')}>
-                                    <Icon name={meta.icon} className={clsx('h-[18px] w-[18px]', isVerifier ? 'text-assay' : 'text-ink')} />
-                                    <span className="w-[108px] shrink-0 text-sm font-semibold text-ink">{meta.label}</span>
-                                    <Logo id={providerIdFromModel(a?.model)} size={22} />
-                                    <span className={clsx('min-w-0 flex-1 truncate text-[13px]', a?.model ? 'text-ink' : role === 'rerank' ? 'text-body' : 'text-dropped')}
-                                        title={a?.error ?? a?.model ?? ''}>
-                                        {a?.model ? modelLabel(a.model) : loading ? '…' : (MISSING_HINT[role] ?? 'No model available')}
+                                <div key={role} className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-rule py-3">
+                                    <span className="w-full sm:w-[210px]"><b className="block font-semibold">{meta.label}</b><span className="text-[13px] text-body">{meta.hint}</span></span>
+                                    <span className={clsx('flex min-w-0 flex-1 items-center gap-2', !a?.model && 'text-body')} title={a?.error ?? a?.model ?? ''}>
+                                        {a?.model && <Logo id={providerIdFromModel(a.model)} size={22} />}
+                                        <span className="truncate">{a?.model ? modelLabel(a.model) : loading ? 'Looking' : (MISSING_HINT[role] ?? 'No model found')}</span>
                                     </span>
-                                    <button onClick={() => test(role)} disabled={!a?.model}
-                                        className="shrink-0 text-xs font-semibold text-assay disabled:text-muted">
-                                        {tests[role] ?? 'Test'}
-                                    </button>
+                                    {a?.model && <button type="button" onClick={() => test(role)} className="shrink-0 text-[13px] font-semibold text-assay hover:underline">{tests[role] ?? 'Test'}</button>}
                                 </div>
                             );
                         })}
+                        <p className="pt-3 text-[13px] leading-5 text-body">Chosen for you. To pin one, set <b className="font-semibold">ASSAY_MODEL_VERIFIER</b> (also _SYNTHESIS, _PLANNER, _EMBED, _RERANK). A second reader from another maker than the writer is less likely to share its mistakes.</p>
                     </section>
                 </div>
 

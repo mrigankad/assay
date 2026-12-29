@@ -125,7 +125,6 @@ async def global_exception_handler(request: Request, exc: Exception):
                         content={"error": "Internal server error", "request_id": request_id})
 
 
-from src.api.v1.agents_routes import router as agents_router  # noqa: E402
 from src.api.v1.auth_routes import router as auth_router  # noqa: E402
 from src.api.v1.chat_routes import router as chat_router  # noqa: E402
 from src.api.v1.connector_routes import router as connector_router  # noqa: E402
@@ -153,7 +152,6 @@ for prefix in ("", "/v1"):
     app.include_router(matrix_router, prefix=f"{prefix}/matrix", tags=["Matrix" + tag_suffix], include_in_schema=not prefix)
     app.include_router(provider_router, prefix=f"{prefix}/providers", tags=["Providers" + tag_suffix], include_in_schema=not prefix)
     app.include_router(evaluation_router, prefix=f"{prefix}/evaluations", tags=["Evaluation" + tag_suffix], include_in_schema=not prefix)
-app.include_router(agents_router, tags=["Multi-Agent (experimental)"])
 
 if settings.mcp_server_enabled:
     from src.mcp_server import mcp_asgi_app

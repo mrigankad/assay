@@ -224,6 +224,8 @@ class Settings(BaseSettings):
     chunk_min_tokens: int = Field(default=40, description="Chunks smaller than this are merged with neighbours")
     contextual_headers: bool = Field(default=True, description="Prefix chunks with doc title + section path before embedding")
     top_k_retrieval: int = Field(default=24, description="Candidates fetched from each index before fusion")
+    second_reader: bool = Field(default=True, description="Check every sentence of an answer with a second model call")
+    careful_reading: bool = Field(default=True, description="Search in the documents' own words and let the model choose what to read")
     rerank_top_k: int = Field(default=8, description="Chunks kept after reranking")
     max_context_tokens: int = Field(default=6144)
     hybrid_search_enabled: bool = Field(default=True)
@@ -249,7 +251,7 @@ class Settings(BaseSettings):
     # ==========================================
     upload_dir: str = Field(default="./uploads")
     max_file_size_mb: int = Field(default=50)
-    allowed_extensions: str = Field(default="pdf,docx,txt,md,html,csv")
+    allowed_extensions: str = Field(default="pdf,docx,xlsx,pptx,txt,md,html,htm,csv")
     ingestion_batch_size: int = Field(default=10)
     ingestion_mode: Literal["queue", "inline"] = Field(
         default="queue", description="queue = Redis worker; inline = process in the API process (dev/tests)"
@@ -272,7 +274,6 @@ class Settings(BaseSettings):
     otlp_endpoint: str = Field(default="http://jaeger:4317", description="OTLP collector; for Langfuse use https://<host>/api/public/otel/v1/traces with OTLP_PROTOCOL=http")
     otlp_protocol: Literal["grpc", "http"] = Field(default="grpc")
     otlp_headers: str = Field(default="", description="Comma separated key=value headers for the OTLP exporter (e.g. Authorization=Basic <base64 pk:sk>)")
-    ragas_evaluation_enabled: bool = Field(default=False)
     persist_traces: bool = Field(default=True, description="Store per-query traces in the database")
 
     # ==========================================

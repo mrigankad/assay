@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 
 from src.core.dependency_injection import AdminUser, ChatUser, CurrentUser, DbSession
+from src.core.access import access_filters_for
 from src.infrastructure.database import Evaluation
 
 router = APIRouter()
@@ -38,6 +39,7 @@ def _dataset_file(name: str) -> Path:
 class EvalRunRequest(BaseModel):
     dataset: str = Field(default="sample", description="File name in evals/datasets (no path)")
     top_k: int = Field(default=8, ge=1, le=50)
+    answer: bool = Field(default=True, description="Write and check the answers, not only search")
     judge: bool = Field(default=False, description="Also run LLM-judged faithfulness/relevance")
     backend: Optional[str] = None
     max_questions: Optional[int] = Field(default=None, ge=1)
@@ -48,10 +50,12 @@ async def datasets(user: CurrentUser):
     out = []
     for f in sorted(DATASET_DIR.glob("*.json")):
         try:
-            n = len(json.loads(f.read_text(encoding="utf-8")))
+            cases = json.loads(f.read_text(encoding="utf-8"))
+            n = len(cases)
+            needs = sorted({t.rsplit("#p", 1)[0] for c in cases for t in c.get("relevant", []) if re.search(r"\.\w{2,4}(#p\d+)?$", t)})
         except (ValueError, OSError):
             continue
-        out.append({"name": f.stem, "questions": n})
+        out.append({"name": f.stem, "questions": n, "needs": needs})
     return {"datasets": out}
 
 
@@ -69,6 +73,15 @@ async def runs(user: CurrentUser, limit: int = 20):
     return {"runs": out}
 
 
+@router.get("/runs/{run_id}")
+async def one_run(run_id: str, user: CurrentUser):
+    """One saved run with every question in it."""
+    path = RUNS_DIR / f"{run_id}.json"
+    if not re.fullmatch(r"[0-9]{8}T[0-9]{6}Z", run_id) or not path.is_file():
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "No such run")
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
 @router.post("/run")
 async def run_evaluation(body: EvalRunRequest, admin: AdminUser) -> Dict[str, Any]:
     """Admin only: runs every question through the current models (costs tokens)."""
@@ -77,8 +90,8 @@ async def run_evaluation(body: EvalRunRequest, admin: AdminUser) -> Dict[str, An
     dataset = load_dataset(str(_dataset_file(body.dataset)))
     if body.max_questions:
         dataset = dataset[: body.max_questions]
-    harness = EvalHarness(backend=body.backend)
-    report = await harness.run(dataset, top_k=body.top_k, judge=body.judge)
+    harness = EvalHarness(backend=body.backend, filters=access_filters_for(admin))
+    report = await harness.run(dataset, top_k=body.top_k, judge=body.judge, answer=body.answer)
     data = report.model_dump()
     try:
         model, _ = await prov.resolve("synthesis")

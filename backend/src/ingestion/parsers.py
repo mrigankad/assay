@@ -1,8 +1,9 @@
 """
 File parsers producing ``ParsedDocument`` (page-level text, tables, headings).
 
-PDF  : Docling (if installed and PARSER_BACKEND allows) → PyMuPDF → pypdf
+PDF  : Docling if installed, else our own layout reader on pdfium (headings, columns, tables), else pypdf
 DOCX : python-docx (headings become markdown headings, tables become markdown tables)
+XLSX/PPTX : office.py (a sheet or a slide is a page)
 TXT/MD/HTML/CSV : stdlib
 """
 
@@ -12,7 +13,7 @@ import csv
 import html
 import os
 import re
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 from src.contracts import ParsedDocument, ParsedPage
 from src.core.config import settings
@@ -115,13 +116,27 @@ def _parse_pdf_pypdf(path: str) -> ParsedDocument:
     return ParsedDocument(filename=os.path.basename(path), file_type="pdf", pages=pages, parser="pypdf", title=title or None)
 
 
+def _parse_pdf_layout(path: str) -> Optional[ParsedDocument]:
+    try:
+        from .pdf_layout import read_pdf
+        got = read_pdf(path)
+    except Exception as exc:
+        logger.warning("Layout reader failed, falling back to plain text", error=str(exc))
+        return None
+    pages = [ParsedPage(page=n, text=t, tables=_extract_md_tables(t), headings=_extract_headings(t)) for n, t in got["pages"]]
+    return ParsedDocument(filename=os.path.basename(path), file_type="pdf", pages=pages, parser="layout", title=got["title"],
+                          metadata={"page_count": got["total"], "unreadable_pages": got["unreadable"]})
+
+
 def parse_pdf(path: str) -> ParsedDocument:
     backend = settings.parser_backend
     doc: Optional[ParsedDocument] = None
     if backend in ("auto", "docling"):
         doc = _parse_pdf_docling(path)
-    if doc is None and backend in ("auto", "docling", "pymupdf"):
+    if doc is None and backend == "pymupdf":
         doc = _parse_pdf_pymupdf(path)
+    if doc is None and backend != "pypdf":
+        doc = _parse_pdf_layout(path)
     if doc is None:
         doc = _parse_pdf_pypdf(path)
     return doc
@@ -194,6 +209,24 @@ def parse_docx(path: str) -> ParsedDocument:
                           title=title, metadata={"approx_pages": True})
 
 
+# ── Excel and PowerPoint ───────────────────────────────────────────────
+
+def parse_office(path: str, file_type: str) -> ParsedDocument:
+    from .office import OfficeError, read_pptx, read_xlsx
+    try:
+        got = read_xlsx(path) if file_type == "xlsx" else read_pptx(path)
+    except OfficeError as exc:
+        raise ParserError(str(exc)) from exc
+    pages = [ParsedPage(page=n, text=t, tables=_extract_md_tables(t), headings=_extract_headings(t)) for n, t in got["pages"]]
+    metadata: Dict[str, Any] = {k: got[k] for k in ("hidden", "cut") if got.get(k)}
+    if got.get("empty"):
+        metadata["unreadable_pages"] = got["empty"]         # slides that are only pictures
+    if got.get("slides"):
+        metadata["page_count"] = got["slides"]
+    return ParsedDocument(filename=os.path.basename(path), file_type=file_type, pages=pages, parser="office",
+                          title=got.get("title") or next((h for p in pages for h in p.headings), None), metadata=metadata)
+
+
 # ── Plain text / markdown / html / csv ─────────────────────────────────
 
 def _read_text(path: str) -> str:
@@ -250,6 +283,8 @@ def parse_file(path: str, file_type: Optional[str] = None) -> ParsedDocument:
         doc = parse_pdf(path)
     elif ext == "docx":
         doc = parse_docx(path)
+    elif ext in ("xlsx", "pptx"):
+        doc = parse_office(path, ext)
     elif ext in ("txt", "md", "markdown", "html", "htm", "csv"):
         doc = parse_text(path, "html" if ext in ("html", "htm") else ("md" if ext == "markdown" else ext))
     else:

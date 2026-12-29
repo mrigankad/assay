@@ -17,7 +17,7 @@ import pytest_asyncio
 from fakes import FakeEmbeddingService, FakeLLM, FakeReranker
 
 SAMPLES = Path(__file__).parent / "samples"
-DATA_DIR = Path(__file__).parent.parent / ".pytest_data"
+DATA_DIR = Path(__file__).parent.parent / ".pytest_data" / str(os.getpid())   # one folder per run, so parts of the suite can run at once
 
 
 @pytest.fixture(scope="session", autouse=True)

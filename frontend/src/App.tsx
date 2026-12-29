@@ -19,6 +19,7 @@ function App() {
             <Route path="/auth/callback" element={<AuthCallbackPage />} />
             <Route path="/" element={<Layout />}>
                 <Route index element={<AskPage />} />
+                <Route path="q/:sid" element={<AskPage />} />
                 <Route path="documents" element={<DocumentsPage />} />
                 <Route path="models" element={<ModelsPage />} />
                 <Route path="matrix" element={<MatrixPage />} />

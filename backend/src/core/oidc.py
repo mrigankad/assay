@@ -16,9 +16,9 @@ from dataclasses import dataclass
 from typing import Any, Dict, Optional
 
 import httpx
-from jose import JWTError, jwt
+import jwt
 
-from src.core.auth import JWKSCache, entra_issuer
+from src.core.auth import JWKSCache, decode_with_provider_key, entra_issuer
 from src.core.config import settings
 from src.core.logger import get_logger
 
@@ -64,7 +64,7 @@ class OIDCError(Exception):
 def verify_id_token(p: Provider, id_token: str, nonce: Optional[str]) -> Dict[str, Any]:
     try:
         header = jwt.get_unverified_header(id_token)
-    except JWTError as exc:
+    except jwt.PyJWTError as exc:
         raise OIDCError("Malformed ID token") from exc
     alg = header.get("alg")
     if alg not in SAFE_ALGS:
@@ -79,9 +79,8 @@ def verify_id_token(p: Provider, id_token: str, nonce: Optional[str]) -> Dict[st
         raise OIDCError("Unknown signing key")
     expected_iss = doc.get("issuer", p.issuer)
     try:
-        claims = jwt.decode(id_token, key, algorithms=[alg], audience=p.client_id, issuer=expected_iss,
-                            options={"verify_at_hash": False})
-    except JWTError as exc:
+        claims = decode_with_provider_key(id_token, key, alg, audience=p.client_id, issuer=expected_iss)
+    except jwt.PyJWTError as exc:
         raise OIDCError(f"ID token rejected: {exc}") from exc
     if not nonce or claims.get("nonce") != nonce:
         raise OIDCError("Nonce mismatch")

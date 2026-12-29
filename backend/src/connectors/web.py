@@ -66,7 +66,7 @@ class WebConnector(Connector):
                 raise ConnectorError(f"GET {url} failed: {exc}")
             body = r.content
             ext = ext_of(urlparse(url).path.rsplit("/", 1)[-1] or "index.html", r.headers.get("content-type"))
-            if ext not in ("pdf", "docx", "html", "md", "txt", "csv"):
+            if ext not in ("pdf", "docx", "xlsx", "pptx", "html", "md", "txt", "csv"):
                 ext = "html"
             m = _TITLE.search(r.text) if ext == "html" else None
             title = (m.group(1).strip() if m else None) or (urlparse(url).path.strip("/").split("/")[-1] or urlparse(url).netloc)

@@ -1,4 +1,4 @@
-# Assay Retrieval Engine — Architecture v3
+# How Assay is built
 
 Assay is a pluggable enterprise retrieval engine: it ingests documents into a hybrid index, routes and plans questions, retrieves evidence from a swappable **knowledge backend**, synthesises one cited answer, and records a trace for every query. The same orchestrator can run on the built-in Qdrant index today and on Microsoft Foundry IQ (Azure AI Search agentic retrieval) or any MCP knowledge server tomorrow.
 
@@ -32,18 +32,18 @@ Assay is a pluggable enterprise retrieval engine: it ingests documents into a hy
 | `contracts/` | Pydantic contracts shared by every layer: `RetrievalRequest/Result/RetrievedChunk`, `Evidence`, `QueryPlan`, `Answer`, `TraceRecord`, SSE events, ingestion models. Backends are swappable because callers only see these. |
 | `core/` | Settings (`config.py`, every knob is an env var), structured logging, JWT security, FastAPI dependencies. |
 | `infrastructure/` | `database/` (SQLAlchemy async; PostgreSQL or SQLite), `vector_store/` (Qdrant hybrid store + stateless BM25 sparse encoder), `cache/` (optional Redis). |
-| `services/llm/` | NVIDIA NIM clients: chat (streaming, JSON mode, usage, model fallback chain), embeddings (batched, cached, `input_type` aware), reranker (NIM `/reranking`, optional local CrossEncoder, or none). |
-| `ingestion/` | Parsers (PDF via Docling → PyMuPDF → pypdf, DOCX, TXT/MD/HTML/CSV), hierarchical chunker, pipeline, Redis worker with inline fallback. |
+| `providers/` | The catalogue of 73 model providers, detection, routing per role, and the CLI login backends (run with no tools). |
+| `services/llm/` | Provider-neutral clients: chat (streaming, JSON mode, usage), embeddings (batched, cached), reranker. |
+| `ingestion/` | Parsers (PDF through `pdf_layout.py`: headings, columns, tables, page furniture removed, scanned pages reported; DOCX, TXT/MD/HTML/CSV), hierarchical chunker, pipeline, Redis worker with inline fallback. |
 | `retrieval/` | `HybridRetriever` (multi-query → Qdrant prefetch+RRF → dedupe → rerank), RRF/dedupe helpers, `ContextBuilder` (numbered evidence within a token budget). |
 | `knowledge/` | `KnowledgeAdapter` ABC + `LocalKnowledgeAdapter`, `FoundryIQAdapter`, `McpKnowledgeAdapter` (any MCP knowledge server), `MockKnowledgeAdapter`, registry (`KNOWLEDGE_BACKEND`, `KNOWLEDGE_FALLBACK_BACKEND`). |
 | `mcp_server/` | Assay as an MCP server (streamable HTTP at `/mcp`, stateless, JSON responses): tools `knowledge_retrieve`, `list_documents`, `list_backends`; bearer auth via Assay/Entra tokens or `MCP_API_TOKEN`; the caller's identity drives the same ACL filters as the HTTP API. |
 | `connectors/` | Source connectors (`local_folder`, `web`, `s3`, `sharepoint`/OneDrive via Microsoft Graph, `google_drive`, `confluence`) behind one `Connector` ABC (`list_items`, `fetch`, `test_connection`, delta cursor); `ConnectorSyncService` diffs by version key + ACL, creates/updates/removes documents, enqueues ingestion with source-derived principals; in-process scheduler; admin API. |
 | `data_gateway/` | The `data.query` tool: read-only connections (`DataConnectionManager`), schema discovery, semantic model (entities, metrics, synonyms, relationships, glossary, verified queries), relevant-table ranking, `SqlGenerator` (fast model, policy feedback retry), `SqlPolicy` (sqlglot AST), timed/capped execution, chart suggestion/validation; persistence + admin/query API. |
 | `core/access.py`, `core/auth.py` | Principals (`public`, `tenant:<id>`, `user:<id>`, `group:<name>`), ACL derivation for documents, mandatory retrieval filters from the verified identity (fail closed); bearer verification for local JWTs and Entra ID tokens (JWKS cache). |
-| `orchestrator/` | `QueryRouter` (rules first, cheap LLM for the ambiguous middle), `QueryPlanner` (bounded decomposition + alternate phrasings, cached), `PlanExecutor` (parallel steps, budgets, fallback backend, cross-step RRF), `Synthesizer` (single grounded generation, citation validation, confidence), `RetrievalEngine` (streams typed events, persists traces). |
-| `evaluation/` | Offline harness: hit@k, MRR, context recall, answer substring recall, citation rate, optional LLM-judged faithfulness/relevancy, latency percentiles. |
-| `api/v1/` | Routes (also mounted under `/v1`): health, auth, chat (SSE + JSON, sessions, history, feedback), documents, knowledge backends + raw `retrieve`, traces, evaluations. The legacy multi-agent routes (`/api/agents`) remain for experimentation. |
-| `agents/` | Legacy multi-agent package (search/analysis/verification/synthesis + persona experts) kept intact; its `SearchAgent` now calls the adapter layer. |
+| `orchestrator/` | `followup.py` (turns "and that one?" into a full question), `QueryRouter` (rules first, cheap LLM for the ambiguous middle), `careful.py` (the model picks the pages), `claims.py` and `second_reader.py` (the claim check), `draft.py` (checks a text you wrote), `QueryPlanner` (bounded decomposition + alternate phrasings, cached), `PlanExecutor` (parallel steps, budgets, fallback backend, cross-step RRF), `Synthesizer` (single grounded generation, citation validation, confidence), `RetrievalEngine` (streams typed events, persists traces). |
+| `evaluation/` | Runs a question set through the real engine: right page read, expected facts, planted mistakes caught, true sentences passed, latency. |
+| `api/v1/` | Routes (also mounted under `/v1`): health, auth, chat (SSE + JSON, sessions, history, feedback), documents, knowledge backends + raw `retrieve`, traces, evaluations. |
 
 ## 2. Query path
 
@@ -51,14 +51,16 @@ Assay is a pluggable enterprise retrieval engine: it ingests documents into a hy
 2. **Route** – deterministic rules classify `CHAT`, `KNOWLEDGE`, `ACTION` (blocked), `CLARIFICATION`; query type (`lookup`, `comparative`, `temporal`, `causal`, `aggregation`, `analytical`) decides whether planning is worth an LLM call. Only ambiguous inputs hit the fast model.
 3. **Plan** – simple questions become one `knowledge.retrieve` step. Complex ones are decomposed by the fast model into ≤ `MAX_SUB_QUERIES` atomic sub-questions plus ≤2 alternate phrasings (multi-query fusion on the first step). Backends that plan themselves (Foundry IQ at `low`/`medium`) skip this. Plans are cached by normalised query.
 4. **Execute** – steps run in parallel against the adapter (fallback backend on error/empty), results are fused with RRF across steps, de-duplicated, and packed into numbered evidence `[1]..[n]` within `MAX_CONTEXT_TOKENS`.
-5. **Synthesize once** – the model answers from the evidence only, citing `[n]`; markers that do not resolve are stripped, the cited evidence set is returned, and confidence (`high/medium/low`) is derived from reranker scores, citation coverage and "not found" phrasing.
-6. **Trace** – intent, plan, tool calls (backend, latency, result counts), evidence count, token usage and confidence are stored in `traces` and returned as `trace_id`.
+   With `CAREFUL_READING` (the default) steps 3 and 4 are replaced: a plain search, a few more in the documents' own words, then the model picks up to eight passages from a map of what came back, with one more round if it needs it.
+5. **Synthesize once** – the model answers from the evidence only, citing `[n]`; markers that do not resolve are stripped.
+6. **Check** – each sentence against the lines it cites, first by fixed rules, then by the second reader. Confidence comes from this check. See [claim-checking.md](research/claim-checking.md).
+7. **Trace** – intent, plan, tool calls (backend, latency, result counts), evidence count, token usage and confidence are stored in `traces` and returned as `trace_id`.
 
-Streaming events (SSE): `start`, `progress{stage,label}`, `evidence[]`, `sources[]` (legacy shape), `answer_delta{text}`, `warning`, `done{answer_id,confidence,latency_ms,trace_id,citations,usage}`, `metadata{message_id,...}`, `error`.
+Streaming events (SSE): `start`, `progress{stage,label}`, `evidence[]`, `sources[]` (legacy shape), `answer_delta{text}`, `claims{claims,summary,final}` (once from the rules, again from the second reader), `warning`, `done{answer_id,confidence,latency_ms,trace_id,citations,usage}`, `metadata{message_id,...}`, `error`.
 
 ## 3. Ingestion path
 
-`parse_file` → `HierarchicalChunker` (section path from headings, ~`CHUNK_SIZE` tokens with sentence-aware overlap, tables kept whole as `table` chunks plus a summary chunk, contextual header `Document: … | Section: …` prepended to the *embedded* text only) → NIM dense embeddings (`input_type=passage`) + BM25 sparse vectors (hash-indexed, IDF applied by Qdrant) → `QdrantStore.upsert` (named vectors `dense` + `sparse`, payload: document_id, source, page, section_path, content_type, tenant/user) → `document_chunks` rows → document status/metadata. Optional: MinIO archive, Neo4j triplet extraction.
+`parse_file` → `HierarchicalChunker` (section path from headings, ~`CHUNK_SIZE` tokens with sentence-aware overlap, tables kept whole as `table` chunks plus a summary chunk, contextual header `Document: … | Section: …` prepended to the *embedded* text only) → dense embeddings, when an embedding model exists, + BM25 sparse vectors (hash-indexed, IDF applied by Qdrant) → `QdrantStore.upsert` (named vectors `dense` + `sparse`, payload: document_id, source, page, section_path, content_type, tenant/user) → `document_chunks` rows → document status/metadata. Optional: MinIO archive, Neo4j triplet extraction.
 
 The worker (`python -m src.ingestion.worker`) consumes the Redis queue; without Redis (`INGESTION_MODE=inline`) uploads are processed as background tasks in the API process.
 
@@ -105,21 +107,6 @@ Questions that look measurable (revenue, counts, top-N, periods) route to `DATA`
 | Mode | Settings | External services |
 |---|---|---|
 | Tests | `APP_ENV=test` (set by `backend/conftest.py`) | none (SQLite, in-memory Qdrant, fake models) |
-| Local, zero infra | `make dev-local` | NVIDIA API key only (SQLite, on-disk Qdrant, inline ingestion) |
+| Local, zero infra | `make dev-local` | one model source (SQLite, on-disk Qdrant, inline ingestion) |
 | Docker | `make init` | PostgreSQL, Qdrant 1.19, Redis, worker; `--profile graph` adds Neo4j, `--profile storage` adds MinIO |
 | Foundry IQ | `KNOWLEDGE_BACKEND=foundry_iq` + `AZURE_SEARCH_*`, `FOUNDRY_IQ_*` | Azure AI Search knowledge base (ingestion stays Azure-side) |
-
-## 6. Roadmap
-
-**v1:** retrieval engine, adapters, API, UI, eval harness.
-
-**v2 (this branch):** MCP server + generic MCP adapter, permission model (ACL principals, mandatory filters, sharing, admin user management), Entra ID token validation, product renamed to Assay. 217 tests.
-
-**v3 (this branch):** connectors with ACL sync, the structured-data gateway, retrieval tiers, OTel export, table/chart blocks in the UI. 260 tests.
-
-**v4 (next):**
-3. Connectors: SharePoint/OneDrive, Google Drive, Confluence, S3/Blob, web crawl (Onyx-style connector ABC + scheduler).
-4. Structured data tool (`data.query`): semantic model, NL→SQL, `sqlglot` AST policy (read-only, allowlists, limits), evidence type `sql` — the Assay blueprint.
-5. Retrieval tiers behind the router: CRAG-style relevance gating + iterative retrieval, RAPTOR-lite summaries for "summarise the whole document", LightRAG/HippoRAG graph tier for multi-hop, ColPali page retrieval for visual PDFs.
-6. Observability: OTel GenAI spans → Langfuse/Phoenix; online RAGAS faithfulness sampling; cost per query by backend.
-7. Product surface: notebooks/collections, source summaries, suggested follow-ups, report export, evidence drawer with highlight-to-source.

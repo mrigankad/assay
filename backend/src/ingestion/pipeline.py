@@ -7,6 +7,7 @@ and never block indexing.
 
 from __future__ import annotations
 
+import asyncio
 import os
 import time
 import uuid
@@ -61,7 +62,7 @@ class IngestionPipeline:
         document_id = job.document_id
         await self._set_status(document_id, "processing")
         try:
-            doc = parse_file(job.file_path)
+            doc = await asyncio.to_thread(parse_file, job.file_path)      # a long PDF must not hold up everyone else
             doc.filename = job.filename or doc.filename   # cite the original name, not the on-disk UUID
             chunks = self.chunker.chunk_document(doc, document_id)
             if not chunks:
@@ -78,6 +79,13 @@ class IngestionPipeline:
                 "table_chunks": sum(1 for c in chunks if c.content_type.value == "table"),
                 "avg_tokens": round(sum(c.token_estimate for c in chunks) / len(chunks)),
             }
+            unreadable = doc.metadata.get("unreadable_pages") or []
+            if unreadable:
+                stats["unreadable_pages"] = unreadable          # scanned pages: shown on the document, never skipped silently
+            if doc.metadata.get("hidden"):
+                stats["hidden_sheets"] = doc.metadata["hidden"]
+            if doc.metadata.get("cut"):
+                stats["cut_sheets"] = doc.metadata["cut"]
             await self._enrich(doc, chunks, job, stats)
 
             duration = round((time.perf_counter() - started) * 1000, 1)

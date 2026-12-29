@@ -91,7 +91,7 @@ export function SetupPage() {
                     <h1 className="font-display text-[34px] font-extrabold leading-9 tracking-[-0.03em]">Connect a model</h1>
                     <p className="text-[15px] leading-[23px] text-[#B9C2BB]">
                         {found === null ? 'Looking around this machine…'
-                            : found.length ? `Assay found ${found.length === 1 ? 'one model' : `${found.length} models`} you can use now. You can add more later and pick a model per agent role.`
+                            : found.length ? `Assay found ${found.length === 1 ? 'one model' : `${found.length} models`} you can use now. You can add more later and pick a different model for each job.`
                                 : 'Nothing usable yet. Add a key, a cloud login or a gateway, then scan again.'}
                     </p>
                 </div>

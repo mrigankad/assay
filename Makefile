@@ -48,7 +48,7 @@ dev-local:
 test:
 	cd backend && python -m pytest -q
 test-unit:
-	cd backend && python -m pytest -q tests/unit tests/agents
+	cd backend && python -m pytest -q tests/unit
 test-integration:
 	cd backend && python -m pytest -q tests/integration
 lint:
@@ -59,7 +59,7 @@ format:
 # ---------- Evaluation ----------
 DATASET ?= evals/datasets/sample.json
 eval:
-	cd backend && python scripts/run_eval.py --dataset ../$(DATASET) --top-k 8
+	cd backend && python scripts/run_eval.py --dataset ../$(DATASET) --top-k 8 --answer
 
 # ---------- Cleanup ----------
 clean:

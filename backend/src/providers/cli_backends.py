@@ -7,6 +7,9 @@ sets ASSAY_ENABLE_<ID>=1 (or enables them in the Models screen), and they are
 for personal use only: subscription logins are not for shared servers or
 bulk indexing. Prompts go in on stdin so long contexts don't hit argv limits.
 
+The prompts carry text from documents nobody has vetted, so Claude Code is started with no
+tools, no MCP servers and none of the user's own instructions, and saves no session.
+
 Model strings: "claude_code/<model>", "codex_cli/<model>", "gemini_cli/<model>".
 The part after the slash is optional ("claude_code/" uses the CLI default).
 """
@@ -20,7 +23,7 @@ import shutil
 TIMEOUT = float(os.getenv("ASSAY_CLI_TIMEOUT", "300"))
 
 _COMMANDS = {
-    "claude_code": lambda m: ["claude", "-p", "--output-format", "text"] + (["--model", m] if m else []),
+    "claude_code": lambda m: ["claude", "-p", "--output-format", "text", "--tools", "", "--safe-mode", "--strict-mcp-config", "--no-session-persistence"] + (["--model", m] if m else []),
     "codex_cli": lambda m: ["codex", "exec", "--skip-git-repo-check"] + (["-m", m] if m else []) + ["-"],
     "gemini_cli": lambda m: ["gemini", "-p", ""] + (["-m", m] if m else []),
 }

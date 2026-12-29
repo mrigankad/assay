@@ -10,6 +10,7 @@ feature get highlights too. Same access rules as downloading the file.
 
 from __future__ import annotations
 
+import asyncio
 import io
 import os
 import re
@@ -22,6 +23,7 @@ from pydantic import BaseModel, Field
 from src.api.v1.ingestion_routes import _get_owned
 from src.core.config import settings
 from src.core.dependency_injection import CurrentUser, DbSession
+from src.ingestion.pdf_layout import PDFIUM
 
 router = APIRouter()
 
@@ -44,17 +46,23 @@ def _open_page(path: str, n: int):
     return pdf, pdf[n - 1]
 
 
+def _render(path: str, n: int, scale: float) -> bytes:
+    with PDFIUM:
+        pdf, page = _open_page(path, n)
+        try:
+            img = page.render(scale=max(0.5, min(scale, 3.0))).to_pil()
+        finally:
+            pdf.close()
+    buf = io.BytesIO()
+    img.save(buf, format="PNG", compress_level=4)
+    return buf.getvalue()
+
+
 @router.get("/documents/{document_id}/pages/{n}.png")
 async def page_image(document_id: str, n: int, db: DbSession, user: CurrentUser, scale: float = 1.6):
     doc = await _get_owned(db, user, document_id)
-    pdf, page = _open_page(_pdf_path(doc, document_id), n)
-    try:
-        img = page.render(scale=max(0.5, min(scale, 3.0))).to_pil()
-        buf = io.BytesIO()
-        img.save(buf, format="PNG", optimize=True)
-    finally:
-        pdf.close()
-    return Response(buf.getvalue(), media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
+    png = await asyncio.to_thread(_render, _pdf_path(doc, document_id), n, scale)
+    return Response(png, media_type="image/png", headers={"Cache-Control": "private, max-age=3600"})
 
 
 class LocateIn(BaseModel):
@@ -62,42 +70,70 @@ class LocateIn(BaseModel):
 
 
 def _phrases(text: str) -> List[str]:
-    """Searchable pieces of a passage: sentences/lines of a useful length, de-duplicated."""
-    text = re.sub(r"[ \t]+", " ", text)
-    parts = re.split(r"(?<=[.!?;:])\s+|\n+", text)
+    """Searchable pieces of a passage: sentences, lines and table rows, without repeats."""
     out, seen = [], set()
-    for p in parts:
-        p = p.strip(" -•*#|")
-        if len(p) < 18:
+    for line in text.splitlines():
+        if re.fullmatch(r"[|\s:-]*", line):
             continue
-        if len(p) > 90:                 # long sentences: the start is enough to find the line
-            p = p[:90].rsplit(" ", 1)[0]    # cut at a word, so a box never ends mid-word
-        if p.lower() not in seen:
-            seen.add(p.lower())
-            out.append(p)
-    return out[:12]
+        pieces = [line] if line.strip().startswith("|") else re.split(r"(?<=[.!?;])\s+", line)
+        for p in pieces:
+            key = _squash(p)
+            if len(key) >= 12 and key not in seen:
+                seen.add(key)
+                out.append(key)
+    return out[:60]
+
+
+def _squash(text: str) -> str:
+    return "".join(c for c in text.lower() if c.isalnum())
+
+
+def _find(path: str, n: int, text: str) -> tuple[float, float, List[List[float]]]:
+    """One padded box per text line of each phrase found."""
+    # Match on letters and digits only, so line breaks, hyphens and table bars never get in the way.
+    with PDFIUM:
+        pdf, page = _open_page(path, n)
+        try:
+            width, height = page.get_size()
+            tp = page.get_textpage()
+            letters, index = [], []
+            for i, ch in enumerate(_chars(tp)):
+                for c in ch.lower():
+                    if c.isalnum():
+                        letters.append(c)
+                        index.append(i)
+            hay = "".join(letters)
+            boxes: List[List[float]] = []
+            for key in _phrases(text):
+                at = hay.find(key)
+                if at < 0 and len(key) > 70:                # the passage may start or stop mid-sentence
+                    for part in (key[:60], key[-60:]):
+                        at = hay.find(part)
+                        if at >= 0:
+                            key = part
+                            break
+                if at < 0:
+                    continue
+                first, last = index[at], index[at + len(key) - 1]
+                # merged phrase by phrase: two columns side by side must not become one wide box
+                boxes.extend(_merge_lines([list(tp.get_rect(k)) for k in range(tp.count_rects(first, last - first + 1))]))
+            tp.close()
+        finally:
+            pdf.close()
+    return width, height, boxes
+
+
+def _chars(tp) -> List[str]:
+    import pypdfium2.raw as raw
+    return [chr(raw.FPDFText_GetUnicode(tp, i)) for i in range(tp.count_chars())]
 
 
 @router.post("/documents/{document_id}/pages/{n}/locate")
 async def locate(document_id: str, n: int, body: LocateIn, db: DbSession, user: CurrentUser):
     doc = await _get_owned(db, user, document_id)
-    pdf, page = _open_page(_pdf_path(doc, document_id), n)
-    try:
-        width, height = page.get_size()
-        tp = page.get_textpage()
-        boxes: List[List[float]] = []          # PDF coords: left, bottom, right, top
-        for phrase in _phrases(body.text):
-            searcher = tp.search(phrase, match_case=False, match_whole_word=False)
-            hit = searcher.get_next()
-            if not hit:
-                continue
-            start, count = hit
-            boxes.extend(list(tp.get_rect(i)) for i in range(tp.count_rects(start, count)))
-        tp.close()
-    finally:
-        pdf.close()
+    width, height, boxes = await asyncio.to_thread(_find, _pdf_path(doc, document_id), n, body.text)
     rects = [[round(l / width, 4), round(1 - t / height, 4), round(r / width, 4), round(1 - b / height, 4)]
-             for l, b, r, t in _merge_lines(boxes)]
+             for l, b, r, t in boxes[:80]]
     return {"page": n, "width": width, "height": height, "rects": rects, "found": bool(rects)}
 
 

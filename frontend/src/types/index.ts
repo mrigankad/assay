@@ -142,12 +142,31 @@ export interface Source {
 }
 
 /** One sentence of an answer, checked against the passages it cites (backend orchestrator/claims.py). */
+export type ClaimStatus = 'supported' | 'partial' | 'uncited' | 'overstated' | 'unsupported' | 'contradicted';
+
 export interface Claim {
     text: string;
     markers: number[];
-    status: 'supported' | 'partial' | 'unsupported' | 'uncited';
+    status: ClaimStatus;
     missing: string[];
+    issues?: { level: string; kind: string; say: string; source_words?: string }[];
+    notes?: string[];
+    /** The source line the verdict rests on, and which passage it is in. */
+    line?: string;
+    line_marker?: number | null;
+    line_checked?: boolean;
+    readers?: string[];
+    /** The sentence reworded so the source fully states it. */
+    fix?: string;
+    /** Set when a person dealt with it. */
+    settled?: 'corrected' | 'accepted';
 }
+
+export interface ClaimSummary { sentences: number; hold: number; wrong: number; look: number; second_reader: boolean }
+
+export interface ClaimsEventData { claims: Claim[]; summary: ClaimSummary; final: boolean; text?: string }
+
+export interface SessionInfo { id: string; title: string | null; summary?: ClaimSummary | null; updated_at?: string | null }
 
 export interface Message {
     id: string;
@@ -159,6 +178,16 @@ export interface Message {
     evidence?: Evidence[];
     citations?: Citation[];
     claims?: Claim[];
+    /** False while the second reader is still working. */
+    checked?: boolean;
+    kind?: 'answer' | 'draft';
+    /** The question as it was searched for, when a follow-up was rewritten. */
+    rewritten?: string;
+    searches?: string[];
+    seen?: number;
+    /** The answer before the last change, for Undo. */
+    before?: { content: string; claims: Claim[] };
+    saveFailed?: boolean;
     blocks?: AnswerBlock[];
     status: MessageStatus;
     stage?: ProgressEventData;
@@ -215,6 +244,7 @@ export interface StreamHandlers {
     onMetadata?: (data: MetadataEvent['data']) => void;
     onProgress?: (data: ProgressEventData) => void;
     onEvidence?: (evidence: Evidence[]) => void;
+    onClaims?: (data: ClaimsEventData) => void;
     onWarning?: (message: string) => void;
     onComplete?: (data: DoneEventData) => void;
     onBlock?: (block: AnswerBlock) => void;
@@ -231,6 +261,8 @@ export interface Document {
     chunks_count?: number;
     total_pages?: number;
     file_size?: number;
+    error_message?: string | null;
+    metadata?: { unreadable_pages?: number[]; hidden_sheets?: string[]; cut_sheets?: string[]; [k: string]: unknown };
 }
 
 export interface UploadResponse {

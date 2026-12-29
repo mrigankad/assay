@@ -9,7 +9,7 @@ from datetime import datetime, timedelta
 from typing import List, Optional
 
 import bcrypt
-from jose import JWTError, jwt
+import jwt
 from pydantic import BaseModel
 
 from .config import settings
@@ -198,6 +198,7 @@ def decode_token(token: str) -> Optional[TokenData]:
             token,
             settings.jwt_secret_key,
             algorithms=[settings.jwt_algorithm],
+            options={"require": ["exp"], "verify_iat": False},     # clocks of two servers may differ a little
         )
         
         user_id: str = payload.get("sub")
@@ -220,7 +221,7 @@ def decode_token(token: str) -> Optional[TokenData]:
             groups=[str(g) for g in (payload.get("groups") or [])],
             issuer="local",
         )
-    except JWTError:
+    except jwt.PyJWTError:
         return None
 
 

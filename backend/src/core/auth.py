@@ -13,7 +13,7 @@ from datetime import datetime
 from typing import Any, Dict, List, Optional
 
 import httpx
-from jose import JWTError, jwt
+import jwt
 
 from src.core.config import settings
 from src.core.logger import get_logger
@@ -49,6 +49,22 @@ class JWKSCache:
         return self._keys.get(kid)
 
 
+def decode_with_provider_key(token: str, key: Dict[str, Any], alg: str, audience: Optional[str], issuer: Optional[str]) -> Dict[str, Any]:
+    """Check a token against one of the provider's published keys.
+
+    ``alg`` is the caller's choice from its own allow list. A token must carry an expiry, and an
+    audience and issuer whenever we check them: one that leaves them out is refused, not waved through.
+    """
+    return jwt.decode(
+        token, jwt.PyJWK(key, algorithm=alg), algorithms=[alg], audience=audience, issuer=issuer,
+        options={
+            "require": ["exp"] + (["aud"] if audience else []) + (["iss"] if issuer else []),
+            "verify_aud": bool(audience), "verify_iss": bool(issuer),
+            "verify_iat": False,        # a provider clock a few seconds ahead of ours must not block sign-in
+        },
+    )
+
+
 _jwks: Optional[JWKSCache] = None
 _jwks_injected = False
 
@@ -79,7 +95,7 @@ def verify_entra_token(token: str) -> Optional[TokenData]:
     """Validate an Entra ID access/ID token and map its claims to TokenData."""
     try:
         header = jwt.get_unverified_header(token)
-    except JWTError:
+    except jwt.PyJWTError:
         return None
     kid = header.get("kid")
     if not kid:
@@ -87,15 +103,13 @@ def verify_entra_token(token: str) -> Optional[TokenData]:
     key = get_jwks_cache().get(kid)
     if key is None:
         return None
-    options = {"verify_aud": bool(settings.entra_client_id), "verify_iss": bool(settings.entra_tenant_id or settings.entra_issuer)}
     try:
-        claims = jwt.decode(
-            token, key, algorithms=["RS256"],          # never trust the alg the token names
+        claims = decode_with_provider_key(
+            token, key, "RS256",                        # never trust the alg the token names
             audience=settings.entra_client_id or None,
-            issuer=entra_issuer() if options["verify_iss"] else None,
-            options=options,
+            issuer=entra_issuer() if (settings.entra_tenant_id or settings.entra_issuer) else None,
         )
-    except JWTError as exc:
+    except jwt.PyJWTError as exc:
         logger.info("Entra token rejected", error=str(exc))
         return None
     oid = claims.get("oid") or claims.get("sub")

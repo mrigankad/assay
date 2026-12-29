@@ -12,11 +12,11 @@ from __future__ import annotations
 import time
 import uuid
 from datetime import datetime, timezone
-from typing import AsyncGenerator, Dict, List, Optional
+from typing import Any, AsyncGenerator, Callable, Dict, List, Optional
 
 from src.contracts import (
     Answer, AnswerBlock, AnswerDeltaEvent, Confidence, DoneEvent, ErrorEvent, EvidenceEvent, Intent, ProgressEvent,
-    QueryPlan, RetrievalFilters, StreamEvent, TraceRecord, WarningEvent,
+    QueryPlan, RetrievalFilters, RetrievalRequest, StreamEvent, TraceRecord, WarningEvent,
 )
 from src.core.config import settings
 from src.core.logger import get_logger
@@ -27,7 +27,9 @@ from src.services.llm.llm_service import LLMUsage, LLMService, get_llm_service
 from .executor import ExecutionResult, PlanExecutor
 from .planner import QueryPlanner
 from .router import QueryRouter, RouteDecision
-from .claims import check_claims
+from .claims import check_claims, summarize
+from .followup import standalone
+from .second_reader import second_reading
 from .synthesizer import Synthesizer, assess_confidence, resolve_citations
 
 logger = get_logger(__name__)
@@ -43,7 +45,9 @@ class RetrievalEngine:
         executor: Optional[PlanExecutor] = None,
         synthesizer: Optional[Synthesizer] = None,
         trace_sink=None,
+        verifier: Any = None,
     ):
+        self._verifier = verifier or llm      # None: the "verifier" role decides
         self._llm = llm
         self._adapter = adapter
         self.router = router or QueryRouter(llm=llm)
@@ -58,6 +62,14 @@ class RetrievalEngine:
         if self._llm is None:
             self._llm = get_llm_service()
         return self._llm
+
+    @property
+    def verifier(self) -> Any:
+        """The second reader's model."""
+        if self._verifier is None:
+            from src.services.llm.llm_service import get_role_llm
+            self._verifier = get_role_llm("verifier")
+        return self._verifier
 
     @property
     def adapter(self) -> KnowledgeAdapter:
@@ -96,7 +108,11 @@ class RetrievalEngine:
         reasoning_effort: str = "low",
         has_documents: bool = True,
         use_web: bool = False,
+        on_answer: Optional[Callable[[Answer], None]] = None,
+        careful: Optional[bool] = None,
     ) -> AsyncGenerator[StreamEvent, None]:
+        """Streams events. ``on_answer`` receives the finished Answer. The engine is shared by everyone who is
+        asking, so the answer is handed to the caller and never kept on the engine."""
         started = time.perf_counter()
         trace_id = f"tr_{uuid.uuid4().hex[:12]}"
         answer_id = f"a_{uuid.uuid4().hex[:12]}"
@@ -124,6 +140,12 @@ class RetrievalEngine:
             if blocked:
                 yield ErrorEvent(message=blocked, code="guardrail_blocked").to_stream()
                 return
+
+            asked = query
+            if use_rag and chat_history:
+                query = await standalone(asked, chat_history, self.llm, usage=usage)
+                if query != asked:
+                    yield ProgressEvent(stage="understanding", label=f"Searching for: {query}", detail={"rewritten": query}).to_stream()
 
             # 1. Route
             data_available = False
@@ -169,7 +191,9 @@ class RetrievalEngine:
             else:
                 # 2. Plan
                 caps = self.adapter.capabilities()
-                plan = await self.planner.plan(query, decision, backend_plans_itself=caps.query_planning, usage=usage)
+                # Careful reading finds its own way to every figure it needs, so the question is not split up first.
+                go_careful = (settings.careful_reading if careful is None else careful) and intent == Intent.KNOWLEDGE and not caps.query_planning
+                plan = await self.planner.plan(query, decision, backend_plans_itself=caps.query_planning or go_careful, usage=usage)
                 if plan.needs_clarification and plan.clarification_question:
                     text_parts.append(plan.clarification_question)
                     yield AnswerDeltaEvent(text=plan.clarification_question).to_stream()
@@ -182,15 +206,18 @@ class RetrievalEngine:
                     if any(s.tool == "data.query" for s in plan.steps):
                         yield ProgressEvent(stage="querying_data", label="Querying live data").to_stream()
                     if any(s.tool == "knowledge.retrieve" for s in plan.steps):
-                        yield ProgressEvent(stage="retrieving", label=f"Searching {self.adapter.name} knowledge").to_stream()
+                        yield ProgressEvent(stage="retrieving", label="Finding the right pages" if go_careful else "Searching your documents").to_stream()
                     with trace_span("assay.retrieve", {"gen_ai.operation.name": "retrieval", "assay.steps": len(plan.steps),
                                                         "assay.multi_hop": plan.is_multi_hop}) as retrieve_span:
                         if use_web:
                             yield ProgressEvent(stage="retrieving", label="Searching the web").to_stream()
-                        execution = await self.executor.execute(
-                            plan, filters=filters, top_k=top_k, reasoning_effort=reasoning_effort, usage=usage,
-                            use_web=use_web, query=query,
-                        )
+                        if go_careful:
+                            execution = await self.executor.execute_careful(query, self.llm, filters=filters, usage=usage, use_web=use_web)
+                        else:
+                            execution = await self.executor.execute(
+                                plan, filters=filters, top_k=top_k, reasoning_effort=reasoning_effort, usage=usage,
+                                use_web=use_web, query=query,
+                            )
                         set_span_attributes(retrieve_span, {
                             "assay.evidence_count": len(execution.evidence), "assay.data_results": len(execution.data_results),
                             "assay.tool_calls": [f"{t.tool}:{t.status}:{t.latency_ms}" for t in execution.tool_calls],
@@ -217,8 +244,9 @@ class RetrievalEngine:
                         yield AnswerDeltaEvent(text=msg).to_stream()
                         confidence = Confidence.LOW
                     else:
-                        yield ProgressEvent(stage="found_sources", label=f"Found {len(execution.evidence)} relevant passages",
-                                            detail={"count": len(execution.evidence)}).to_stream()
+                        yield ProgressEvent(stage="found_sources", label=f"Looked over {execution.seen} passages, read {len(execution.evidence)}" if execution.seen
+                                            else f"Found {len(execution.evidence)} relevant passages",
+                                            detail={"count": len(execution.evidence), "seen": execution.seen, "searches": execution.searches}).to_stream()
                         yield EvidenceEvent(evidence=[e.model_dump() for e in execution.evidence]).to_stream()
                         # legacy event for the existing UI
                         yield StreamEvent(event="sources", data=[e.to_legacy_source() for e in execution.evidence])
@@ -235,8 +263,16 @@ class RetrievalEngine:
                                                              "gen_ai.usage.output_tokens": usage.completion_tokens})
                         raw = "".join(text_parts)
                         cleaned, citations = resolve_citations(raw, execution.evidence)
-                        confidence = assess_confidence(execution.evidence, citations, cleaned)
                         claims = check_claims(cleaned, execution.evidence, execution.context)
+                        if claims:
+                            yield StreamEvent(event="claims", data={"claims": claims, "summary": summarize(claims), "final": not settings.second_reader,
+                                                                    **({"text": cleaned} if cleaned != raw else {})})
+                            if settings.second_reader:
+                                yield ProgressEvent(stage="verifying", label="Second reader is checking each sentence").to_stream()
+                                with trace_span("assay.verify", {"assay.claims": len(claims)}):
+                                    claims = await second_reading(claims, execution.evidence, execution.context, self.verifier, usage=usage)
+                                yield StreamEvent(event="claims", data={"claims": claims, "summary": summarize(claims), "final": True})
+                        confidence = assess_confidence(execution.evidence, citations, cleaned, claims)
                         if cleaned != raw:
                             text_parts = [cleaned]
                             warnings.append("Removed citations that did not match any evidence")
@@ -244,24 +280,28 @@ class RetrievalEngine:
             final_text = "".join(text_parts)
             latency = round((time.perf_counter() - started) * 1000, 1)
             trace = TraceRecord(
-                trace_id=trace_id, session_id=session_id, user_id=user_id, tenant_id=tenant_id, query=query,
+                trace_id=trace_id, session_id=session_id, user_id=user_id, tenant_id=tenant_id, query=asked,
                 intent=intent, plan=plan, tool_calls=execution.tool_calls if execution else [],
                 evidence_count=len(execution.evidence) if execution else 0, total_latency_ms=latency,
                 prompt_tokens=usage.prompt_tokens, completion_tokens=usage.completion_tokens, confidence=confidence,
                 model=self.llm.model, extra={"route_method": decision.method if decision else None,
                                              "backend": self.adapter.name, "warnings": warnings, "answer_id": answer_id,
-                                             "citations": [c.model_dump() for c in citations], "claims": claims},
+                                             "citations": [c.model_dump() for c in citations], "claims": claims,
+                                             "searched_for": query if query != asked else None,
+                                             "searches": execution.searches if execution else []},
             )
             await self._emit_trace(trace)
             set_span_attributes(root_span, {"assay.intent": intent.value, "assay.confidence": confidence.value,
                                             "assay.latency_ms": latency, "assay.evidence_count": trace.evidence_count,
                                             "gen_ai.usage.input_tokens": usage.prompt_tokens, "gen_ai.usage.output_tokens": usage.completion_tokens})
-            self.last_answer = Answer(
+            answer = Answer(
                 answer_id=answer_id, session_id=session_id, text=final_text, intent=intent, confidence=confidence,
                 blocks=blocks, evidence=execution.evidence if execution else [], citations=citations, claims=claims, latency_ms=latency,
                 trace_id=trace_id, route="rag_pipeline" if execution else intent.value.lower(), usage=usage.to_dict(),
                 warnings=warnings,
             )
+            if on_answer is not None:
+                on_answer(answer)
             yield DoneEvent(answer_id=answer_id, confidence=confidence.value, latency_ms=latency, trace_id=trace_id,
                             session_id=session_id, citations=[c.model_dump() for c in citations], claims=claims,
                             usage=usage.to_dict()).to_stream()
@@ -269,17 +309,86 @@ class RetrievalEngine:
             logger.exception("Engine failure", error=str(exc), trace_id=trace_id)
             yield ErrorEvent(message=f"{type(exc).__name__}: {exc}").to_stream()
 
+    async def check_stream(self, text: str, filters: Optional[RetrievalFilters] = None, session_id: Optional[str] = None,
+                           user_id: Optional[str] = None, tenant_id: Optional[str] = None,
+                           on_answer: Optional[Callable[[Answer], None]] = None) -> AsyncGenerator[StreamEvent, None]:
+        """Check a draft the person wrote. Same events as an answer, so the same screen shows both."""
+        from . import draft
+        from .claims import sources_by_marker
+        started = time.perf_counter()
+        trace_id, answer_id = f"tr_{uuid.uuid4().hex[:12]}", f"a_{uuid.uuid4().hex[:12]}"
+        usage = LLMUsage()
+        filters = filters or RetrievalFilters()
+        if tenant_id and not filters.tenant_id and not filters.principals and settings.acl_tenant_scoping:
+            filters.tenant_id = tenant_id
+        try:
+            yield AnswerDeltaEvent(text=text).to_stream()
+            yield ProgressEvent(stage="retrieving", label="Looking up each sentence").to_stream()
+            failed: List[str] = []
+
+            async def search(q: str):
+                res, rec = await self.executor._run_step("check", RetrievalRequest(query=q, top_k=8, filters=filters, rerank=False))
+                if res is None:
+                    failed.append(rec.error or "search failed")
+                return res.chunks if res else []
+
+            found = await draft.find_passages(text, search, self.llm, usage=usage)
+            if failed and not found.chunks:
+                yield ErrorEvent(message=f"The search did not work: {failed[0]}").to_stream()
+                return
+            if not found.sentences:
+                yield ErrorEvent(message="There is no statement to check in this text. Paste at least one full sentence.").to_stream()
+                return
+            built = self.executor.context_builder.build(found.chunks, max_tokens=400_000)     # read a few passages at a time, never all at once
+            yield EvidenceEvent(evidence=[e.model_dump() for e in built.evidence]).to_stream()
+            yield ProgressEvent(stage="found_sources", label=f"Found {len(built.evidence)} passages for {len(found.sentences)} sentences",
+                                detail={"count": len(built.evidence)}).to_stream()
+            sources = sources_by_marker(built.evidence, built.text)
+            claims = draft.first_reading(found, built.chunks, sources)
+            warnings = []
+            if found.skipped:
+                warnings.append(f"Only the first {draft.MAX_SENTENCES} sentences were checked. {found.skipped} were not.")
+            if failed:
+                warnings.append(f"{len(failed)} searches failed, so some sentences may be marked as not found by mistake.")
+            for w in warnings:
+                yield WarningEvent(message=w).to_stream()
+            if settings.second_reader:
+                yield StreamEvent(event="claims", data={"claims": claims, "summary": summarize(claims), "final": False})
+                yield ProgressEvent(stage="verifying", label="Second reader is checking each sentence").to_stream()
+                claims = await second_reading(claims, built.evidence, built.text, self.verifier, usage=usage)
+            claims = draft.settle(claims, sources)
+            marked = draft.place_markers(text, claims)
+            yield StreamEvent(event="claims", data={"claims": claims, "summary": summarize(claims), "final": True, "text": marked})
+            _, citations = resolve_citations(marked, built.evidence)
+            confidence = assess_confidence(built.evidence, citations, marked, claims)
+            latency = round((time.perf_counter() - started) * 1000, 1)
+            await self._emit_trace(TraceRecord(
+                trace_id=trace_id, session_id=session_id, user_id=user_id, tenant_id=tenant_id, query=f"Check a draft: {text[:200]}",
+                intent=Intent.KNOWLEDGE, plan=None, tool_calls=[], evidence_count=len(built.evidence), total_latency_ms=latency,
+                prompt_tokens=usage.prompt_tokens, completion_tokens=usage.completion_tokens, confidence=confidence, model=self.llm.model,
+                extra={"backend": self.adapter.name, "answer_id": answer_id, "claims": claims, "warnings": warnings, "kind": "draft",
+                       "citations": [c.model_dump() for c in citations]}))
+            if on_answer is not None:
+                on_answer(Answer(answer_id=answer_id, session_id=session_id, text=marked, intent=Intent.KNOWLEDGE, confidence=confidence,
+                                 evidence=built.evidence, citations=citations, claims=claims, latency_ms=latency, trace_id=trace_id,
+                                 route="draft", usage=usage.to_dict(), warnings=warnings))
+            yield DoneEvent(answer_id=answer_id, confidence=confidence.value, latency_ms=latency, trace_id=trace_id, session_id=session_id,
+                            citations=[c.model_dump() for c in citations], claims=claims, usage=usage.to_dict()).to_stream()
+        except Exception as exc:
+            logger.exception("Draft check failed", error=str(exc), trace_id=trace_id)
+            yield ErrorEvent(message=f"{type(exc).__name__}: {exc}").to_stream()
+
     async def answer(self, query: str, **kwargs) -> Answer:
         """Non-streaming convenience wrapper."""
         error: Optional[str] = None
-        self.last_answer = None
-        async for event in self.answer_stream(query, **kwargs):
+        got: List[Answer] = []
+        async for event in self.answer_stream(query, on_answer=got.append, **kwargs):
             if event.event == "error":
                 error = str(event.data)
-        if self.last_answer is None:
+        if not got:
             return Answer(answer_id=f"a_{uuid.uuid4().hex[:12]}", text=error or "", intent=Intent.KNOWLEDGE,
                           confidence=Confidence.LOW, route="error", warnings=[error] if error else [])
-        return self.last_answer
+        return got[0]
 
     async def _emit_trace(self, trace: TraceRecord) -> None:
         if self.trace_sink is None:

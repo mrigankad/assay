@@ -1,8 +1,8 @@
 import time
 from datetime import datetime, timedelta
 
+import jwt
 import pytest
-from jose import jwt
 
 from src.contracts import RetrievedChunk
 from src.core import access
@@ -44,19 +44,18 @@ def test_local_jwt_carries_claims():
     assert data.tenant_id == "acme" and data.role == "admin" and data.groups == ["finance", "legal"] and data.issuer == "local"
     assert verify_bearer(pair.access_token) is not None
     assert verify_bearer("garbage") is None
+    forever = jwt.encode({"sub": "uid", "username": "alice", "type": "access"}, settings.jwt_secret_key, algorithm="HS256")
+    assert verify_access_token(forever) is None                 # no expiry: refused, not an error
 
 
 @pytest.fixture
 def rsa_jwks():
     from cryptography.hazmat.primitives import serialization
     from cryptography.hazmat.primitives.asymmetric import rsa
-    from jose import jwk
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     priv_pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption()).decode()
-    pub_pem = key.public_key().public_bytes(serialization.Encoding.PEM, serialization.PublicFormat.SubjectPublicKeyInfo).decode()
-    public_jwk = jwk.construct(pub_pem, algorithm="RS256").to_dict()
-    public_jwk.update({"kid": "kid-1", "use": "sig", "alg": "RS256"})
-    public_jwk = {k: (v.decode() if isinstance(v, bytes) else v) for k, v in public_jwk.items()}
+    public_jwk = jwt.algorithms.RSAAlgorithm.to_jwk(key.public_key(), as_dict=True)
+    public_jwk.update({"kid": "kid-1", "use": "sig"})       # Microsoft's keys carry no "alg"
     cache = JWKSCache("https://example.invalid/keys", ttl_seconds=10_000)
     cache.set_keys({"keys": [public_jwk]})
     set_jwks_cache(cache)
@@ -83,6 +82,9 @@ def test_entra_token_validation(rsa_jwks, monkeypatch):
     assert verify_entra_token(_entra_token(rsa_jwks, aud="other")) is None
     assert verify_entra_token(_entra_token(rsa_jwks, exp=int(time.time()) - 10)) is None
     assert verify_entra_token("not.a.jwt") is None
+    no_audience = jwt.decode(_entra_token(rsa_jwks), options={"verify_signature": False})
+    del no_audience["aud"]
+    assert verify_entra_token(jwt.encode(no_audience, rsa_jwks, algorithm="RS256", headers={"kid": "kid-1"})) is None
     # local tokens are rejected in entra-only mode but accepted in 'both'
     local = create_token_pair("uid", "bob").access_token
     assert verify_bearer(local) is None

@@ -1,29 +1,31 @@
 import api from './api';
-import type { ChatResponse, ChatRequest, Document, UploadResponse, AuthTokens, LoginRequest, HealthStatus } from '@/types';
+import type { Claim, Document, Message, SessionInfo, UploadResponse, AuthTokens, LoginRequest, HealthStatus } from '@/types';
 
 // =====================
 // Chat Service
 // =====================
 export const chatService = {
-    // Non-streaming chat
-    async send(request: ChatRequest): Promise<ChatResponse> {
-        const response = await api.post<ChatResponse>('/chat', {
-            ...request,
-            stream: false,
-        });
-        return response.data;
+    async sessions(limit = 50): Promise<SessionInfo[]> {
+        return (await api.get<{ sessions: SessionInfo[] }>('/chat/sessions', { params: { limit } })).data.sessions;
     },
 
-    // Get chat history
-    async getHistory(sessionId: string) {
-        const response = await api.get(`/chat/history/${sessionId}`);
-        return response.data;
+    /** An earlier conversation, in the shape the screen uses. */
+    async getMessages(sessionId: string): Promise<Message[]> {
+        const { data } = await api.get(`/chat/history/${encodeURIComponent(sessionId)}`);
+        // eslint-disable-next-line @typescript-eslint/no-explicit-any
+        return data.messages.map((m: any): Message => ({
+            id: m.id, backend_id: m.id, role: m.role, content: m.content, timestamp: new Date(m.timestamp), status: 'done', checked: true,
+            kind: m.metadata?.kind ?? 'answer', evidence: m.metadata?.evidence ?? [], citations: m.metadata?.citations, claims: m.metadata?.claims,
+            warnings: m.metadata?.warnings, trace_id: m.metadata?.trace_id, latency_ms: m.metadata?.latency_ms, confidence: m.metadata?.confidence,
+        }));
     },
 
-    // Clear chat history
-    async clearHistory(sessionId: string) {
-        const response = await api.delete(`/chat/history/${sessionId}`);
-        return response.data;
+    async revise(sessionId: string, messageId: string, text: string, claims: Claim[]): Promise<void> {
+        await api.put(`/chat/history/${encodeURIComponent(sessionId)}/${messageId}`, { text, claims });
+    },
+
+    async clear(sessionId: string): Promise<void> {
+        await api.delete(`/chat/history/${encodeURIComponent(sessionId)}`);
     },
 };
 

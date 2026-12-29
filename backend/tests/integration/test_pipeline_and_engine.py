@@ -54,15 +54,18 @@ async def test_engine_streams_events_with_validated_citations(indexed_policy, se
     from src.services.traces import list_traces, persist_trace
 
     engine = RetrievalEngine(llm=fake_llm, trace_sink=persist_trace)
-    events = []
-    async for ev in engine.answer_stream("What is the hotel limit per night in a Tier 1 city?", session_id="s1"):
+    events, got = [], []
+    async for ev in engine.answer_stream("What is the hotel limit per night in a Tier 1 city?", session_id="s1", on_answer=got.append):
         events.append(ev)
     names = [e.event for e in events]
     assert names[0] == "progress" and "evidence" in names and "sources" in names and names[-1] == "done"
     assert "answer_delta" in names and "token" not in names
     done = events[-1].data
-    assert done["confidence"] == "high" and [c["marker"] for c in done["citations"]] == ["[1]", "[2]"]
-    answer = engine.last_answer
+    assert done["confidence"] == "low" and [c["marker"] for c in done["citations"]] == ["[1]", "[2]"]
+    assert "claims" in names and done["claims"][0]["status"] == "supported"
+    meals = done["claims"][1]          # the scripted answer cites the wrong passage: 0.1 called this "high confidence"
+    assert meals["status"] == "unsupported" and meals["missing"] == ["75 USD"]
+    answer = got[0]
     assert "[9]" not in answer.text and "Removed citations" in " ".join(answer.warnings)
     assert answer.intent == Intent.KNOWLEDGE and answer.evidence and answer.trace_id
     traces = await list_traces()
@@ -87,12 +90,13 @@ async def test_engine_multi_hop_plan_and_rag_disabled(indexed_policy, services):
     fake_llm, _, _ = services
     from src.orchestrator import RetrievalEngine
     engine = RetrievalEngine(llm=fake_llm)
-    events = [e async for e in engine.answer_stream("Compare the hotel limit for Tier 1 cities versus other cities")]
+    got = []
+    events = [e async for e in engine.answer_stream("Compare the hotel limit for Tier 1 cities versus other cities", on_answer=got.append)]
     planning = [e for e in events if e.event == "progress" and e.data["stage"] == "planning"]
     assert planning and len(planning[0].data["detail"]["sub_questions"]) == 2
-    assert engine.last_answer.evidence
-    trace_calls = [c for c in engine.last_answer.usage if c]  # usage recorded
-    assert engine.last_answer.usage["llm_calls"] >= 2
+    assert got[0].evidence
+    trace_calls = [c for c in got[0].usage if c]  # usage recorded
+    assert got[0].usage["llm_calls"] >= 2
     direct = await engine.answer("What is the hotel limit?", use_rag=False)
     assert direct.intent == Intent.CHAT
 
@@ -129,4 +133,8 @@ async def test_eval_harness(indexed_policy, services):
     report = await EvalHarness(backend="local", llm=fake_llm).run(cases, top_k=4, judge=False, answer=True)
     assert report.cases == 2 and report.hit_rate == 1.0 and report.mrr > 0
     assert report.context_recall == 1.0
-    assert report.citation_rate is not None
+    assert report.citation_rate is not None and report.claims_hold_rate is not None
+    checks = [EvalCase(sentence="Hotel stays in Tier 1 cities are capped at 220 USD per night.", type="true_sentence"),
+              EvalCase(sentence="Hotel stays in Tier 1 cities are capped at 480 USD per night.", holds=False, type="planted_mistake")]
+    report = await EvalHarness(backend="local", llm=fake_llm).run(checks, answer=True)
+    assert report.mistakes_caught == 1.0 and report.failed_to_run == 0, [(r.question, r.passed, r.answer, r.error) for r in report.results]

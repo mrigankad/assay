@@ -7,12 +7,19 @@
 
 import { parseSSEBuffer, safeParseJSON } from './streamParser';
 import { useAuthStore } from '@/stores/authStore';
-import type { ChartBlockData, DoneEventData, Evidence, ProgressEventData, Source, StreamHandlers, TableBlockData } from '@/types';
+import type { ChartBlockData, ClaimsEventData, DoneEventData, Evidence, ProgressEventData, Source, StreamHandlers, TableBlockData } from '@/types';
 
 const API_BASE_URL = import.meta.env.VITE_API_URL || '/api';
 
+export interface CheckPayload {
+    text: string;
+    document_ids?: string[];
+}
+
 export interface StreamChatPayload {
     query: string;
+    /** True: careful reading. False: one quick search. */
+    careful?: boolean;
     session_id?: string;
     stream: boolean;
     use_rag: boolean;
@@ -27,7 +34,7 @@ export interface StreamChatPayload {
  * The handlers object receives typed events as they arrive.
  */
 export function streamChat(
-    payload: StreamChatPayload,
+    payload: StreamChatPayload | CheckPayload,
     handlers: StreamHandlers,
 ): AbortController {
     const controller = new AbortController();
@@ -35,7 +42,7 @@ export function streamChat(
 
     const execute = async () => {
         try {
-            const response = await fetch(`${API_BASE_URL}/chat`, {
+            const response = await fetch(`${API_BASE_URL}/chat${'text' in payload ? '/check' : ''}`, {
                 method: 'POST',
                 headers: {
                     'Content-Type': 'application/json',
@@ -46,8 +53,15 @@ export function streamChat(
             });
 
             if (!response.ok) {
-                const errorText = await response.text().catch(() => 'Unknown error');
-                handlers.onError(`HTTP ${response.status}: ${errorText}`);
+                if (response.status === 401) {
+                    useAuthStore.getState().logout();
+                    window.location.href = '/login';
+                    return;
+                }
+                const detail = safeParseJSON<{ detail?: unknown }>(await response.text().catch(() => ''))?.detail;
+                handlers.onError(typeof detail === 'string' ? detail
+                    : response.status === 429 ? 'Too many questions in a short time. Wait a minute and ask again.'
+                    : `The server could not answer (error ${response.status}). Try again.`);
                 return;
             }
 
@@ -132,6 +146,14 @@ function dispatchEvent(
             const evidence = safeParseJSON<Evidence[]>(data);
             if (evidence && Array.isArray(evidence)) {
                 handlers.onEvidence?.(evidence);
+            }
+            break;
+        }
+
+        case 'claims': {
+            const claims = safeParseJSON<ClaimsEventData>(data);
+            if (claims && Array.isArray(claims.claims)) {
+                handlers.onClaims?.(claims);
             }
             break;
         }

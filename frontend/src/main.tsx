@@ -10,26 +10,12 @@ createRoot(document.getElementById('root')!).render(
         <BrowserRouter>
             <App />
             <Toaster
-                position="top-right"
+                position="bottom-center"
                 toastOptions={{
                     duration: 4000,
-                    style: {
-                        background: '#1e293b',
-                        color: '#f1f5f9',
-                        border: '1px solid #334155',
-                    },
-                    success: {
-                        iconTheme: {
-                            primary: '#76b900',
-                            secondary: '#1e293b',
-                        },
-                    },
-                    error: {
-                        iconTheme: {
-                            primary: '#ef4444',
-                            secondary: '#1e293b',
-                        },
-                    },
+                    style: { background: '#0E1510', color: '#FFFFFF', borderRadius: 10, fontSize: 14 },
+                    success: { iconTheme: { primary: '#C6F432', secondary: '#0E1510' } },
+                    error: { iconTheme: { primary: '#C8321F', secondary: '#FFFFFF' } },
                 }}
             />
         </BrowserRouter>

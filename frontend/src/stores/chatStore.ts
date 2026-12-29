@@ -1,454 +1,172 @@
 /**
- * Chat Store — Production State Machine.
- *
- * Manages:
- * - Message list with status tracking
- * - Streaming state per-message
- * - Source accumulation during streaming
- * - Error/retry state
- * - Conversation persistence (localStorage)
- * - Active AbortController reference
+ * One conversation at a time. The server keeps every conversation; this store holds the open one.
  */
 
 import { create } from 'zustand';
-import type { Message, Source, MessageStatus, ProgressEventData, Evidence, AnswerBlock } from '@/types';
-import { streamChat } from '@/api/chatStream';
+import { streamChat, type CheckPayload, type StreamChatPayload } from '@/api/chatStream';
+import { rewrite } from '@/lib/marks';
+import { chatService } from '@/services';
+import type { AnswerBlock, Claim, Evidence, Message, ProgressEventData } from '@/types';
 
-// ── Helpers ──────────────────────────────────────────────────
+// Earlier versions kept answers in the browser, where they outlived signing out.
+try { localStorage.removeItem('rag-chat-history'); } catch { /* storage blocked */ }
 
-let _msgCounter = 0;
-function generateMessageId(): string {
-    _msgCounter++;
-    return `msg_${Date.now()}_${_msgCounter}_${Math.random().toString(36).substring(2, 7)}`;
-}
-
-const STORAGE_KEY = 'rag-chat-history';
-const MAX_STORED_MESSAGES = 200;
-
-function loadMessages(): Message[] {
-    try {
-        const raw = localStorage.getItem(STORAGE_KEY);
-        if (!raw) return [];
-        const parsed = JSON.parse(raw) as Message[];
-        return parsed.map((m) => ({
-            ...m,
-            timestamp: new Date(m.timestamp),
-            // Reset any streaming messages from previous sessions
-            status: m.status === 'streaming' || m.status === 'thinking' ? 'error' as MessageStatus : m.status,
-        }));
-    } catch {
-        return [];
-    }
-}
-
-function persistMessages(messages: Message[]): void {
-    try {
-        const toStore = messages.slice(-MAX_STORED_MESSAGES);
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(toStore));
-    } catch {
-        // localStorage full or blocked — ignore
-    }
-}
-
-// ── Store Interface ─────────────────────────────────────────
+let counter = 0;
+const newId = () => `m_${Date.now()}_${++counter}`;
 
 interface ChatState {
     messages: Message[];
     sessionId: string | null;
     isStreaming: boolean;
     isLoading: boolean;
-    useRag: boolean;
+    careful: boolean;
     useWeb: boolean;
-    selectedDocumentIds: string[];
-    streamingMessageId: string | null;
-    activeAbortController: AbortController | null;
+    documentIds: string[];
+    controller: AbortController | null;
 
-    // === Actions ===
-    // Message lifecycle
-    addUserMessage: (text: string) => void;
-    startAssistantMessage: () => string;
-    appendToken: (id: string, token: string) => void;
-    addSources: (id: string, sources: Source[]) => void;
-    finalizeMessage: (id: string) => void;
-    failMessage: (id: string, error?: string) => void;
-    setMessageStatus: (id: string, status: MessageStatus) => void;
-
-    // Streaming control
-    sendMessage: (content: string) => void;
-    cancelStream: () => void;
-    retryMessage: (messageId: string) => void;
-
-    // Settings
-    setUseRag: (useRag: boolean) => void;
-    setUseWeb: (useWeb: boolean) => void;
-    setSessionId: (sessionId: string) => void;
-    setSelectedDocumentIds: (ids: string[]) => void;
-    toggleDocumentSelection: (id: string) => void;
-
-    // Conversation management
-    clearMessages: () => void;
-    addMetadata: (id: string, metadata: Record<string, any>) => void;
-    setStage: (id: string, stage: ProgressEventData) => void;
-    addEvidence: (id: string, evidence: Evidence[]) => void;
-    addBlock: (id: string, block: AnswerBlock) => void;
+    ask: (question: string) => void;
+    checkDraft: (text: string) => void;
+    stop: () => void;
+    retry: (id: string) => void;
+    open: (sessionId: string) => Promise<boolean>;
+    reset: () => void;
+    settle: (id: string, claim: number, how: 'correct' | 'accept' | 'remove') => void;
+    undo: (id: string) => void;
+    setCareful: (v: boolean) => void;
+    setUseWeb: (v: boolean) => void;
+    setDocumentIds: (ids: string[]) => void;
 }
 
-// ── Store Implementation ────────────────────────────────────
+export const useChatStore = create<ChatState>((set, get) => {
+    const patch = (id: string, change: Partial<Message> | ((m: Message) => Partial<Message>)) =>
+        set((s) => ({ messages: s.messages.map((m) => (m.id === id ? { ...m, ...(typeof change === 'function' ? change(m) : change) } : m)) }));
 
-export const useChatStore = create<ChatState>((set, get) => ({
-    messages: loadMessages(),
-    sessionId: null,
-    isStreaming: false,
-    isLoading: false,
-    useRag: true,
-    useWeb: false,
-    selectedDocumentIds: [],
-    streamingMessageId: null,
-    activeAbortController: null,
+    const save = (id: string) => {
+        const { messages, sessionId } = get();
+        const m = messages.find((x) => x.id === id);
+        if (m?.backend_id && sessionId) chatService.revise(sessionId, m.backend_id, m.content, m.claims ?? []).catch(() => patch(id, { saveFailed: true }));
+    };
 
-    // ── Message Lifecycle ──────────────────────────────────
-    // ... (rest of the store)
-
-    // ── Message Lifecycle ──────────────────────────────────
-
-    addUserMessage: (text: string) => {
-        const message: Message = {
-            id: generateMessageId(),
-            role: 'user',
-            content: text.trim(),
-            timestamp: new Date(),
-            status: 'done',
+    const run = (id: string, payload: StreamChatPayload | CheckPayload) => {
+        const end = (change: Partial<Message>) => {
+            patch(id, (m) => (m.status === 'error' ? {} : change));
+            set({ isStreaming: false, controller: null });
         };
-        set((state) => {
-            const messages = [...state.messages, message];
-            persistMessages(messages);
-            return { messages };
+        const controller = streamChat(payload, {
+            onStart: (sessionId) => { if (sessionId) set({ sessionId }); },
+            onToken: (t) => patch(id, (m) => ({ content: m.content + t, status: 'streaming' })),
+            onSources: () => { /* the evidence event carries the same passages, in more detail */ },
+            onProgress: (stage: ProgressEventData) => patch(id, (m) => ({
+                stage,
+                rewritten: (stage.detail?.rewritten as string) ?? m.rewritten,
+                searches: (stage.detail?.searches as string[]) ?? m.searches,
+                seen: (stage.detail?.seen as number) || m.seen,
+            })),
+            onEvidence: (evidence: Evidence[]) => patch(id, { evidence }),
+            onClaims: (d) => patch(id, (m) => ({ claims: d.claims, checked: d.final, content: d.text ?? m.content })),
+            onBlock: (b: AnswerBlock) => patch(id, (m) => ({ blocks: [...(m.blocks ?? []), b] })),
+            onWarning: (w) => patch(id, (m) => ({ warnings: [...(m.warnings ?? []), w] })),
+            onMetadata: (d) => patch(id, { backend_id: d.message_id }),
+            onComplete: (d) => patch(id, { confidence: d.confidence, trace_id: d.trace_id ?? undefined, latency_ms: d.latency_ms, citations: d.citations }),
+            onError: (error) => { patch(id, { status: 'error', error }); set({ isStreaming: false, controller: null }); },
+            onDone: () => end({ status: 'done', checked: true }),
         });
-    },
+        set({ controller, isStreaming: true });
+    };
 
-    startAssistantMessage: () => {
-        const id = generateMessageId();
-        const message: Message = {
-            id,
-            role: 'assistant',
-            content: '',
-            timestamp: new Date(),
-            status: 'thinking',
-            sources: [],
-        };
-        set((state) => ({
-            messages: [...state.messages, message],
-            streamingMessageId: id,
-            isStreaming: true,
+    const begin = (content: string, kind: 'answer' | 'draft') => {
+        get().controller?.abort();
+        const id = newId();
+        set((s) => ({
+            messages: [...s.messages,
+                { id: newId(), role: 'user', content, timestamp: new Date(), status: 'done', kind },
+                { id, role: 'assistant', content: '', timestamp: new Date(), status: 'thinking', kind }],
         }));
         return id;
-    },
+    };
 
-    appendToken: (id: string, token: string) => {
-        set((state) => ({
-            messages: state.messages.map((msg) =>
-                msg.id === id
-                    ? { ...msg, content: msg.content + token, status: 'streaming' as MessageStatus }
-                    : msg
-            ),
-        }));
-    },
+    const payloadFor = (question: string): StreamChatPayload => {
+        const s = get();
+        return {
+            query: question, stream: true, use_rag: true, use_web: s.useWeb, careful: s.careful,
+            session_id: s.sessionId ?? undefined, document_ids: s.documentIds.length ? s.documentIds : undefined,
+        };
+    };
 
-    addSources: (id: string, sources: Source[]) => {
-        set((state) => ({
-            messages: state.messages.map((msg) =>
-                msg.id === id
-                    ? {
-                        ...msg,
-                        sources: [
-                            ...(msg.sources || []),
-                            ...sources.filter(
-                                (s) => !(msg.sources || []).some(
-                                    (existing) => existing.source === s.source && existing.page === s.page && existing.chunk_index === s.chunk_index
-                                )
-                            ),
-                        ],
-                    }
-                    : msg
-            ),
-        }));
-    },
+    return {
+        messages: [], sessionId: null, isStreaming: false, isLoading: false, careful: true, useWeb: false, documentIds: [], controller: null,
 
-    finalizeMessage: (id: string) => {
-        set((state) => {
-            const messages = state.messages.map((msg) =>
-                msg.id === id ? { ...msg, status: 'done' as MessageStatus } : msg
-            );
-            persistMessages(messages);
-            return {
-                messages,
-                isStreaming: false,
-                streamingMessageId: null,
-                activeAbortController: null,
-            };
-        });
-    },
+        ask: (question) => { const q = question.trim(); run(begin(q, 'answer'), payloadFor(q)); },
 
-    failMessage: (id: string, error?: string) => {
-        set((state) => {
-            const messages = state.messages.map((msg) =>
-                msg.id === id
-                    ? {
-                        ...msg,
-                        status: 'error' as MessageStatus,
-                        error: error || 'An error occurred',
-                        // Preserve partial content — don't wipe
-                    }
-                    : msg
-            );
-            persistMessages(messages);
-            return {
-                messages,
-                isStreaming: false,
-                streamingMessageId: null,
-                activeAbortController: null,
-            };
-        });
-    },
+        checkDraft: (text) => {
+            get().reset();
+            const t = text.trim();
+            const ids = get().documentIds;
+            run(begin(t, 'draft'), { text: t, document_ids: ids.length ? ids : undefined });
+        },
 
-    setMessageStatus: (id: string, status: MessageStatus) => {
-        set((state) => ({
-            messages: state.messages.map((msg) =>
-                msg.id === id ? { ...msg, status } : msg
-            ),
-        }));
-    },
+        stop: () => {
+            get().controller?.abort();
+            set((s) => ({
+                isStreaming: false, controller: null,
+                messages: s.messages.map((m) => (m.status === 'streaming' || m.status === 'thinking'
+                    ? { ...m, status: 'done', checked: true, warnings: [...(m.warnings ?? []), 'You stopped this before it was finished.'] } : m)),
+            }));
+        },
 
-    // ── Streaming Control ─────────────────────────────────
+        retry: (id) => {
+            const { messages } = get();
+            const i = messages.findIndex((m) => m.id === id);
+            const q = messages[i - 1];
+            if (!q || q.role !== 'user') return;
+            patch(id, { content: '', status: 'thinking', error: undefined, claims: undefined, evidence: undefined, warnings: undefined, blocks: undefined, stage: undefined });
+            const ids = get().documentIds;
+            run(id, q.kind === 'draft' ? { text: q.content, document_ids: ids.length ? ids : undefined } : payloadFor(q.content));
+        },
 
-    sendMessage: (content: string) => {
-        const state = get();
-
-        // Auto-cancel any active stream
-        if (state.isStreaming && state.activeAbortController) {
-            state.activeAbortController.abort();
-            if (state.streamingMessageId) {
-                // Finalize the interrupted message with whatever content it has
-                set((s) => ({
-                    messages: s.messages.map((msg) =>
-                        msg.id === s.streamingMessageId
-                            ? { ...msg, status: 'done' as MessageStatus }
-                            : msg
-                    ),
-                }));
+        open: async (sessionId) => {
+            if (get().sessionId === sessionId && get().messages.length) return true;
+            get().controller?.abort();
+            set({ isLoading: true, messages: [], sessionId, isStreaming: false, controller: null });
+            try {
+                const messages = await chatService.getMessages(sessionId);
+                if (get().sessionId === sessionId) set({ messages });
+                return messages.length > 0;
+            } catch {
+                return false;
+            } finally {
+                set({ isLoading: false });
             }
-        }
+        },
 
-        // Add user message
-        get().addUserMessage(content);
+        reset: () => {
+            get().controller?.abort();
+            set({ messages: [], sessionId: null, isStreaming: false, controller: null });
+        },
 
-        // Start assistant placeholder
-        const assistantId = get().startAssistantMessage();
-
-        // Start streaming
-        const controller = streamChat(
-            {
-                query: content.trim(),
-                stream: true,
-                use_rag: get().useRag,
-                use_web: get().useWeb,
-                session_id: get().sessionId || undefined,
-                document_ids: get().selectedDocumentIds.filter(Boolean).length > 0 ? get().selectedDocumentIds.filter(Boolean) : undefined,
-            },
-            {
-                onToken: (token) => {
-                    get().appendToken(assistantId, token);
-                },
-                onSources: (sources) => {
-                    get().addSources(assistantId, sources);
-                },
-                onDone: () => {
-                    get().finalizeMessage(assistantId);
-                },
-                onError: (error) => {
-                    get().failMessage(assistantId, error);
-                },
-                onStart: (sessionId) => {
-                    if (sessionId && !sessionId.startsWith('session_')) {
-                        set({ sessionId });
-                    }
-                },
-                onMetadata: (data: any) => {
-                    if (data.message_id) {
-                        get().addMetadata(assistantId, { backend_id: data.message_id });
-                    }
-                    if (data.evaluation) {
-                        get().addMetadata(assistantId, { evaluation: data.evaluation });
-                    }
-                    get().addMetadata(assistantId, {
-                        intent: data.intent,
-                        confidence: data.confidence,
-                        trace_id: data.trace_id,
-                    });
-                },
-                onProgress: (stage) => {
-                    get().setStage(assistantId, stage);
-                },
-                onEvidence: (evidence) => {
-                    get().addEvidence(assistantId, evidence);
-                },
-                onBlock: (block) => {
-                    get().addBlock(assistantId, block);
-                },
-                onWarning: (message) => {
-                    get().addMetadata(assistantId, { warning: message });
-                },
-                onComplete: (done) => {
-                    get().addMetadata(assistantId, {
-                        confidence: done.confidence,
-                        trace_id: done.trace_id || undefined,
-                        latency_ms: done.latency_ms,
-                        citations: done.citations,
-                        claims: done.claims,
-                    });
-                },
+        settle: (id, index, how) => {
+            const m = get().messages.find((x) => x.id === id);
+            const claims = m?.claims;
+            if (!m || !claims?.[index]) return;
+            const before = { content: m.content, claims };
+            const c = claims[index];
+            const done = (change: Partial<Claim>) => claims.map((x, i) => (i === index ? { ...x, status: 'supported' as const, issues: [], ...change } : x));
+            if (how === 'accept') patch(id, { before, claims: done({ settled: 'accepted' }) });
+            else {
+                const content = rewrite(m.content, claims, index, how === 'correct' ? c.fix ?? null : null);
+                if (content === null) return;
+                patch(id, { before, content, claims: how === 'correct' ? done({ text: c.fix, settled: 'corrected', fix: undefined }) : claims.filter((_, i) => i !== index) });
             }
-        );
+            save(id);
+        },
 
-        set({ activeAbortController: controller });
-    },
+        undo: (id) => {
+            patch(id, (m) => (m.before ? { ...m.before, before: undefined } : {}));
+            save(id);
+        },
 
-    addMetadata: (id: string, metadata: Record<string, any>) => {
-        set((state) => ({
-            messages: state.messages.map((msg) =>
-                msg.id === id
-                    ? {
-                        ...msg,
-                        backend_id: metadata.backend_id || msg.backend_id,
-                        evaluation: metadata.evaluation || msg.evaluation,
-                        intent: metadata.intent || msg.intent,
-                        confidence: metadata.confidence || msg.confidence,
-                        trace_id: metadata.trace_id || msg.trace_id,
-                        latency_ms: metadata.latency_ms ?? msg.latency_ms,
-                        citations: metadata.citations || msg.citations,
-                        claims: metadata.claims || msg.claims,
-                        warnings: metadata.warning ? [...(msg.warnings || []), metadata.warning] : msg.warnings,
-                    }
-                    : msg
-            ),
-        }));
-    },
-
-    setStage: (id: string, stage: ProgressEventData) => {
-        set((state) => ({
-            messages: state.messages.map((msg) => (msg.id === id ? { ...msg, stage } : msg)),
-        }));
-    },
-
-    addEvidence: (id: string, evidence: Evidence[]) => {
-        set((state) => ({
-            messages: state.messages.map((msg) => (msg.id === id ? { ...msg, evidence } : msg)),
-        }));
-    },
-
-    addBlock: (id: string, block: AnswerBlock) => {
-        set((state) => ({
-            messages: state.messages.map((msg) => (msg.id === id ? { ...msg, blocks: [...(msg.blocks || []), block] } : msg)),
-        }));
-    },
-
-    cancelStream: () => {
-        const state = get();
-        if (state.activeAbortController) {
-            state.activeAbortController.abort();
-        }
-        if (state.streamingMessageId) {
-            // Mark as done with partial content — don't wipe
-            get().finalizeMessage(state.streamingMessageId);
-        }
-        set({
-            isStreaming: false,
-            streamingMessageId: null,
-            activeAbortController: null,
-        });
-    },
-
-    retryMessage: (messageId: string) => {
-        const state = get();
-        // Find the user message that preceded this assistant message
-        const msgIndex = state.messages.findIndex((m) => m.id === messageId);
-        if (msgIndex < 1) return;
-
-        // Get the user query that led to this message
-        const userMessage = state.messages
-            .slice(0, msgIndex)
-            .reverse()
-            .find((m) => m.role === 'user');
-        if (!userMessage) return;
-
-        // Remove the failed assistant message
-        set((s) => ({
-            messages: s.messages.filter((m) => m.id !== messageId),
-        }));
-
-        // Re-send the query — this will create a new assistant message
-        const assistantId = get().startAssistantMessage();
-
-        const controller = streamChat(
-            {
-                query: userMessage.content,
-                stream: true,
-                use_rag: get().useRag,
-                use_web: get().useWeb,
-                session_id: get().sessionId || undefined,
-                document_ids: get().selectedDocumentIds.filter(Boolean).length > 0 ? get().selectedDocumentIds.filter(Boolean) : undefined,
-            },
-            {
-                onToken: (token) => {
-                    get().appendToken(assistantId, token);
-                },
-                onSources: (sources) => {
-                    get().addSources(assistantId, sources);
-                },
-                onDone: () => {
-                    get().finalizeMessage(assistantId);
-                },
-                onError: (error) => {
-                    get().failMessage(assistantId, error);
-                },
-            }
-        );
-
-        set({ activeAbortController: controller });
-    },
-
-    // ── Settings ──────────────────────────────────────────
-
-    setUseRag: (useRag: boolean) => set({ useRag }),
-    setUseWeb: (useWeb: boolean) => set({ useWeb }),
-
-    setSessionId: (sessionId: string) => set({ sessionId }),
-
-    setSelectedDocumentIds: (ids: string[]) => set({ selectedDocumentIds: ids }),
-
-    toggleDocumentSelection: (id: string) => {
-        if (!id) return;
-        set((state) => {
-            const isSelected = state.selectedDocumentIds.includes(id);
-            const nextIds = isSelected
-                ? state.selectedDocumentIds.filter((docId) => docId !== id)
-                : [...state.selectedDocumentIds, id];
-            return { selectedDocumentIds: nextIds };
-        });
-    },
-
-    clearMessages: () => {
-        const state = get();
-        if (state.activeAbortController) {
-            state.activeAbortController.abort();
-        }
-        localStorage.removeItem(STORAGE_KEY);
-        set({
-            messages: [],
-            sessionId: null,
-            isStreaming: false,
-            streamingMessageId: null,
-            activeAbortController: null,
-        });
-    },
-}));
+        setCareful: (careful) => set({ careful }),
+        setUseWeb: (useWeb) => set({ useWeb }),
+        setDocumentIds: (documentIds) => set({ documentIds }),
+    };
+});

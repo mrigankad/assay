@@ -53,12 +53,14 @@ class QueryPlanner:
         return hashlib.sha1(" ".join(query.lower().split()).encode()).hexdigest()
 
     def simple_plan(self, query: str, decision: RouteDecision) -> QueryPlan:
+        strategy = {"comparative": "comparison_table", "temporal": "timeline", "analytical": "bullet_analysis",
+                    "causal": "bullet_analysis"}.get(decision.query_type, "summary")
         intent = decision.intent if decision.intent in (Intent.KNOWLEDGE, Intent.HYBRID, Intent.DATA) else Intent.KNOWLEDGE
         return QueryPlan(
             intent=intent,
             query_type=decision.query_type,  # type: ignore[arg-type]
             steps=[PlanStep(id="s1", tool="knowledge.retrieve", goal=query, keywords=decision.keywords)],
-            synthesis_strategy="summary",
+            synthesis_strategy=strategy,  # type: ignore[arg-type]
             max_tool_calls=settings.max_tool_calls,
             reasoning="direct retrieval",
         )
