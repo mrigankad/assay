@@ -5,8 +5,8 @@ import time
 
 import pytest
 from cryptography.hazmat.primitives import serialization
-from cryptography.hazmat.primitives.asymmetric import rsa
-from jose import jwt
+from cryptography.hazmat.primitives.asymmetric import ec, rsa
+import jwt
 
 ISSUER = "https://idp.example.com"
 CLIENT = "assay-spa"
@@ -22,7 +22,9 @@ def idp(monkeypatch):
     key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     pem = key.private_bytes(serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption())
     pub = key.public_key().public_numbers()
-    jwks = {"keys": [{"kty": "RSA", "kid": "k1", "use": "sig", "alg": "RS256", "n": _b64(pub.n), "e": _b64(pub.e)}]}
+    ec_pub = ec.generate_private_key(ec.SECP256R1()).public_key().public_numbers()
+    jwks = {"keys": [{"kty": "RSA", "kid": "k1", "use": "sig", "alg": "RS256", "n": _b64(pub.n), "e": _b64(pub.e)},
+                     {"kty": "EC", "kid": "ec", "crv": "P-256", "x": _b64(ec_pub.x), "y": _b64(ec_pub.y)}]}
     monkeypatch.setenv("OIDC_ISSUER", ISSUER)
     monkeypatch.setenv("OIDC_CLIENT_ID", CLIENT)
     monkeypatch.setattr(oidc, "discovery", lambda iss: {"issuer": ISSUER, "jwks_uri": f"{ISSUER}/jwks"})
@@ -30,10 +32,11 @@ def idp(monkeypatch):
     cache.set_keys(jwks)
     oidc._jwks[f"{ISSUER}/jwks"] = cache
 
-    def make(email="dana@acme.com", nonce="n-123456", aud=CLIENT, verified=True, alg="RS256", secret=None):
+    def make(email="dana@acme.com", nonce="n-123456", aud=CLIENT, verified=True, alg="RS256", secret=None, leave_out=(), kid="k1", ahead=0):
         claims = {"iss": ISSUER, "aud": aud, "sub": "u1", "email": email, "email_verified": verified,
-                  "nonce": nonce, "iat": int(time.time()), "exp": int(time.time()) + 300}
-        return jwt.encode(claims, secret or pem.decode(), algorithm=alg, headers={"kid": "k1"})
+                  "nonce": nonce, "iat": int(time.time()) + ahead, "exp": int(time.time()) + 300}
+        claims = {k: v for k, v in claims.items() if k not in leave_out}
+        return jwt.encode(claims, secret or pem.decode(), algorithm=alg, headers={"kid": kid})
     return make
 
 
@@ -55,9 +58,17 @@ async def test_valid_token_creates_and_signs_in(client, idp):
 async def test_bad_tokens_are_refused(client, idp):
     assert (await _sso(client, idp(), nonce="n-other-999")).status_code == 401      # replay / wrong nonce
     assert (await _sso(client, idp(aud="someone-else"))).status_code == 401          # token for another app
-    forged = idp(alg="HS256", secret="whatever")                                      # algorithm confusion
+    for claim in ("aud", "exp", "iss"):                                              # says nothing where it must
+        assert (await _sso(client, idp(leave_out=(claim,)))).status_code == 401, claim
+    assert (await _sso(client, idp(kid="ec"))).status_code == 401                     # names a key of another kind
+    forged = idp(alg="HS256", secret="whatever" * 5)                                      # algorithm confusion
     assert (await _sso(client, forged)).status_code == 401
     assert (await _sso(client, idp(verified=False))).status_code == 403              # unverified email
+
+
+@pytest.mark.asyncio
+async def test_provider_clock_slightly_ahead(client, idp):
+    assert (await _sso(client, idp(ahead=30))).status_code == 200
 
 
 @pytest.mark.asyncio
