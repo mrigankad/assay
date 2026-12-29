@@ -98,12 +98,13 @@ async def test_engine_data_and_hybrid_intents(demo_db, indexed_policy, services)
     engine = RetrievalEngine(llm=llm)
     assert engine.executor.data_service.available
 
-    events = [e async for e in engine.answer_stream("What was total revenue by month this year?")]
+    got = []
+    events = [e async for e in engine.answer_stream("What was total revenue by month this year?", on_answer=got.append)]
     names = [e.event for e in events]
     assert "table" in names and "chart" in names and "progress" in names
     stages = [e.data["stage"] for e in events if e.event == "progress"]
     assert "querying_data" in stages and "retrieving" not in stages
-    answer = engine.last_answer
+    answer = got[0]
     assert answer.intent == Intent.DATA and answer.evidence[0].type == "sql" and answer.citations
     assert {b.type for b in answer.blocks} == {"table", "chart"}
     chart = next(b for b in answer.blocks if b.type == "chart").data

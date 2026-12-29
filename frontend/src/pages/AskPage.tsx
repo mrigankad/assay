@@ -1,341 +1,286 @@
-import { Children, Fragment, isValidElement, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import ReactMarkdown from 'react-markdown';
-import remarkGfm from 'remark-gfm';
+import { useEffect, useMemo, useRef, useState } from 'react';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import clsx from 'clsx';
-import { useChatStore } from '@/stores/chatStore';
 import api from '@/services/api';
-import { Icon } from '@/components/Icon';
-import { PageHighlight } from '@/components/PageHighlight';
-import type { Claim, Evidence, Message, ProgressStage } from '@/types';
+import { chatService } from '@/services';
+import { useAuthStore } from '@/stores/authStore';
+import { useChatStore } from '@/stores/chatStore';
+import { useDocumentStore } from '@/stores/documentStore';
+import { AnswerText } from '@/components/ask/AnswerText';
+import { CheckLine } from '@/components/ask/CheckLine';
+import { Composer } from '@/components/ask/Composer';
+import { Margin } from '@/components/ask/Margin';
+import { Note } from '@/components/ask/Note';
+import { HowPane, SourcePane } from '@/components/ask/SourcePane';
+import { DataBlocks } from '@/components/DataBlocks';
+import { TONE, needsFix } from '@/lib/marks';
+import type { ClaimSummary, Message, SessionInfo } from '@/types';
 
-const STAGES: { key: ProgressStage[]; label: string; icon: string }[] = [
-    { key: ['understanding', 'routing', 'planning'], label: 'Plan', icon: 'planner' },
-    { key: ['retrieving', 'reranking', 'found_sources'], label: 'Search', icon: 'search' },
-    { key: ['synthesizing'], label: 'Write', icon: 'ask' },
-    { key: ['verifying', 'finalizing'], label: 'Verify', icon: 'verify' },
-];
+/** What the right side shows: a sentence with its source, a passage on its own, or how the answer was found. */
+interface Selected { msg: string; claim: number | null; n: number | null; how?: boolean }
 
-const SUGGESTIONS = [
-    'What changed in the price adjustment terms, and where does it say so?',
-    'Summarise the main risks, with the page for each one.',
-    'Do any two documents disagree on the same figure?',
-];
-
-function stageIndex(m: Message) {
-    if (m.status === 'done') return STAGES.length;
-    const s = m.stage?.stage;
-    const i = STAGES.findIndex((g) => s && g.key.includes(s));
-    return i < 0 ? 0 : i;
-}
-
-/** Turn "[3]" markers inside answer text into clickable citation chips. */
-function withCitations(children: ReactNode, onCite: (n: number) => void, valid: Set<number>): ReactNode {
-    return Children.map(children, (child) => {
-        if (typeof child === 'string') {
-            const parts = child.split(/(\[\d+\])/g);
-            return parts.map((part, i) => {
-                const m = part.match(/^\[(\d+)\]$/);
-                if (!m) return <Fragment key={i}>{part}</Fragment>;
-                const n = Number(m[1]);
-                return (
-                    <button key={i} onClick={() => onCite(n)}
-                        className={clsx('mx-0.5 align-baseline font-sans text-[12px] font-bold', valid.has(n) ? 'text-assay hover:underline' : 'text-dropped line-through')}
-                        title={valid.has(n) ? `Open source ${n}` : 'Citation without a source'}>
-                        [{n}]
-                    </button>
-                );
-            });
-        }
-        if (isValidElement<{ children?: ReactNode }>(child) && child.props.children) {
-            return child;
-        }
-        return child;
-    });
-}
-
-function StagePills({ m }: { m: Message }) {
-    const at = stageIndex(m);
-    return (
-        <div className="flex flex-wrap items-center gap-1.5 text-[13px]">
-            {STAGES.map((s, i) => {
-                const done = i < at;
-                const live = i === at && m.status !== 'done' && m.status !== 'error';
-                return (
-                    <span key={s.label} className={clsx('flex h-[30px] items-center gap-1.5 rounded-full px-2.5',
-                        i === STAGES.length - 1 && done ? 'bg-lime font-semibold' : done ? 'bg-bench' : live ? 'bg-ink text-white' : 'bg-bench text-muted')}>
-                        <Icon name={s.icon} className={clsx('h-[15px] w-[15px]', live && 'text-lime')} />
-                        {s.label}{live && '…'}
-                    </span>
-                );
-            })}
-            {m.latency_ms ? <span className="ml-1 text-body">{(m.latency_ms / 1000).toFixed(1)} s</span> : null}
-        </div>
-    );
-}
-
-function Answer({ m, onCite }: { m: Message; onCite: (n: number) => void }) {
-    const valid = useMemo(() => new Set((m.evidence ?? []).map((_, i) => i + 1)), [m.evidence]);
-    const cite = (c: ReactNode) => withCitations(c, onCite, valid);
-    if (m.status === 'error') {
-        return <p className="rounded-xl bg-dropped/5 px-4 py-3 text-sm text-dropped">{m.error || 'Something went wrong.'}</p>;
-    }
-    if (!m.content) return <p className="font-prose text-[19px] text-muted">Reading the evidence…</p>;
-    return (
-        <div className="font-prose text-[19px] leading-[30px] text-[#1E2620]">
-            <ReactMarkdown remarkPlugins={[remarkGfm]} components={{
-                p: ({ children }) => <p className="mb-4">{cite(children)}</p>,
-                li: ({ children }) => <li className="mb-1.5 ml-5 list-disc">{cite(children)}</li>,
-                strong: ({ children }) => <strong className="font-semibold">{children}</strong>,
-                h1: ({ children }) => <h3 className="mb-2 mt-4 font-display text-xl font-bold">{children}</h3>,
-                h2: ({ children }) => <h3 className="mb-2 mt-4 font-display text-xl font-bold">{children}</h3>,
-                h3: ({ children }) => <h3 className="mb-2 mt-4 font-display text-lg font-bold">{children}</h3>,
-                table: ({ children }) => <div className="my-3 overflow-x-auto font-sans text-sm"><table className="w-full">{children}</table></div>,
-                th: ({ children }) => <th className="border-b border-ink py-1.5 pr-4 text-left text-xs font-semibold text-body">{children}</th>,
-                td: ({ children }) => <td className="border-b border-rule py-1.5 pr-4">{cite(children)}</td>,
-            }}>{m.content}</ReactMarkdown>
-        </div>
-    );
-}
-
-function Sources({ ev, selected, onSelect }: { ev: Evidence[]; selected: number | null; onSelect: (n: number) => void }) {
-    if (!ev.length) return null;
-    return (
-        <div className="flex flex-col border-t border-rule pt-3 text-[13px]">
-            {ev.map((e, i) => (
-                <button key={e.id} onClick={() => onSelect(i + 1)}
-                    className={clsx('flex items-center gap-3 border-b border-[#EEF1EA] py-2 text-left', selected === i + 1 && 'bg-[#F7FCE8]')}>
-                    <span className="w-7 shrink-0 font-bold text-assay">[{i + 1}]</span>
-                    <span className="flex min-w-0 flex-1 items-center gap-2">
-                        <Icon name={e.type === 'web' ? 'web' : e.type === 'sql' ? 'table' : 'document'} className="h-4 w-4 shrink-0 text-body" />
-                        <span className={clsx('truncate', selected === i + 1 && 'font-semibold')}>{e.title || e.source_name}</span>
-                    </span>
-                    <span className="w-16 shrink-0 text-body">{e.locator.page ? `p. ${e.locator.page}` : e.type}</span>
-                    <span className="w-12 shrink-0 text-right font-semibold text-assay">{e.rerank_score != null ? e.rerank_score.toFixed(2) : `#${i + 1}`}</span>
-                </button>
-            ))}
-        </div>
-    );
-}
-
-const CLAIM_STYLE: Record<Claim['status'], { label: string; dot: string; text: string }> = {
-    supported: { label: 'Backed by the cited passage', dot: 'bg-assay', text: 'text-assay' },
-    partial: { label: 'Loosely backed: paraphrase or inference', dot: 'bg-conflict', text: 'text-conflict' },
-    unsupported: { label: 'Not found in the cited passage', dot: 'bg-dropped', text: 'text-dropped' },
-    uncited: { label: 'A figure with no citation', dot: 'bg-dropped', text: 'text-dropped' },
-};
-
-/** Claim-by-claim check. Collapsed to a one-line summary unless something needs a look. */
-function Claims({ claims, onCite }: { claims: Claim[]; onCite: (n: number) => void }) {
-    const flagged = claims.filter((c) => c.status !== 'supported');
-    const [open, setOpen] = useState(flagged.some((c) => c.status === 'unsupported' || c.status === 'uncited'));
-    const backed = claims.length - flagged.length;
-    return (
-        <div className="flex flex-col gap-2 rounded-[14px] border border-rule bg-bench px-4 py-3">
-            <button onClick={() => setOpen(!open)} aria-expanded={open} className="flex items-center gap-2 text-left text-[13px] font-semibold">
-                <Icon name="verify" className={clsx('h-4 w-4', flagged.length ? 'text-conflict' : 'text-assay')} strokeWidth={2} />
-                <span>{backed} of {claims.length} claims backed by their sources</span>
-                {flagged.length > 0 && <span className="font-medium text-body">· {flagged.length} to check</span>}
-                <svg viewBox="0 0 16 16" className={clsx('ml-auto h-4 w-4 text-body transition-transform', open && 'rotate-180')} fill="none" stroke="currentColor" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round"><path d="m4 6 4 4 4-4" /></svg>
-            </button>
-            {open && (
-                <ul className="flex flex-col">
-                    {claims.map((c, i) => {
-                        const st = CLAIM_STYLE[c.status];
-                        return (
-                            <li key={i} className="flex gap-3 border-t border-rule py-2.5 text-[13px] leading-5">
-                                <span className={clsx('mt-[7px] h-2 w-2 shrink-0 rounded-full', st.dot)} title={st.label} />
-                                <div className="flex min-w-0 flex-col gap-0.5">
-                                    <span className="text-ink first-letter:uppercase">{c.text}</span>
-                                    <span className={clsx('flex flex-wrap items-center gap-x-2 text-xs', st.text)}>
-                                        {st.label}{c.missing.length ? `: ${c.missing.join(', ')} not in the source` : ''}
-                                        {c.markers.map((n) => (
-                                            <button key={n} onClick={() => onCite(n)} className="font-semibold text-assay hover:underline">[{n}]</button>
-                                        ))}
-                                    </span>
-                                </div>
-                            </li>
-                        );
-                    })}
-                </ul>
-            )}
-        </div>
-    );
-}
-
-function EvidencePane({ e, n, onClose }: { e: Evidence | null; n: number | null; onClose: () => void }) {
-    if (!e || !n) {
-        return (
-            <div className="flex h-full flex-col items-center justify-center gap-3 p-8 text-center text-sm text-body">
-                <Icon name="bbox" className="h-7 w-7 text-muted" />
-                Click a citation to see the passage it came from.
-            </div>
-        );
-    }
-    const reranked = e.rerank_score !== null && e.rerank_score !== undefined;
-    const isPdf = /\.pdf$/i.test(e.source_name) || e.content_type === 'pdf';
-    const score = reranked ? (e.rerank_score as number) : e.score;
-    return (
-        <div className="flex h-full flex-col gap-3.5 p-5">
-            <div className="flex items-start justify-between gap-3">
-                <div className="flex min-w-0 flex-col gap-0.5">
-                    <span className="truncate text-sm font-semibold">[{n}] {e.title || e.source_name}</span>
-                    <span className="text-xs text-body">
-                        {e.source_name}{e.locator.page ? ` · page ${e.locator.page}${e.locator.total_pages ? ` of ${e.locator.total_pages}` : ''}` : ''}{e.locator.section ? ` · ${e.locator.section}` : ''}
-                    </span>
-                </div>
-                <button onClick={onClose} className="text-body" aria-label="Close"><Icon name="dropped" className="h-5 w-5" /></button>
-            </div>
-            {reranked ? (
-                <span className={clsx('w-fit rounded-full px-2.5 py-1 text-xs font-semibold', score >= 0.5 ? 'bg-assay text-white' : 'bg-bench text-conflict')}>
-                    Relevance {score.toFixed(2)}
-                </span>
-            ) : (
-                <span className="w-fit rounded-full bg-bench px-2.5 py-1 text-xs font-semibold text-body">Match #{n} · keyword search</span>
-            )}
-            <div className="flex flex-1 flex-col gap-3 overflow-y-auto">
-                {isPdf && e.locator.document_id && e.locator.page ? (
-                    <PageHighlight documentId={e.locator.document_id} page={e.locator.page} text={e.snippet} />
-                ) : null}
-                <div className="rounded-md bg-paper p-6">
-                    <div className="rounded border-2 border-assay bg-lime-wash px-3 py-2 font-prose text-[15px] leading-6 text-ink">
-                        {e.snippet}
-                    </div>
-                </div>
-            </div>
-            {e.type === 'web' && (
-                <p className="text-xs text-body">
-                    Web page snapshot{typeof e.metadata?.fetched_at === 'string' ? ` taken ${new Date(e.metadata.fetched_at).toLocaleString()}` : ''}. Treated as a lower-trust source than your documents.
-                </p>
-            )}
-            {e.locator.url && (
-                <a href={e.locator.url} target="_blank" rel="noreferrer" className="flex items-center gap-1.5 text-[13px] font-semibold text-assay">
-                    <Icon name="export" className="h-4 w-4" />Open the source page
-                </a>
-            )}
-        </div>
-    );
+const WIDE = '(min-width: 1180px)';
+function useWide() {
+    const [wide, setWide] = useState(() => window.matchMedia(WIDE).matches);
+    useEffect(() => {
+        const q = window.matchMedia(WIDE);
+        const on = () => setWide(q.matches);
+        q.addEventListener('change', on);
+        return () => q.removeEventListener('change', on);
+    }, []);
+    return wide;
 }
 
 export function AskPage() {
-    const { messages, sendMessage, cancelStream, isStreaming, clearMessages, useWeb, setUseWeb } = useChatStore();
-    const [web, setWeb] = useState<{ mode: string; ready: boolean } | null>(null);
+    const { sid } = useParams();
+    const navigate = useNavigate();
+    const { messages, sessionId, isLoading, ask, checkDraft, open, reset, settle } = useChatStore();
+    const signedIn = useAuthStore((s) => s.isAuthenticated);
+    const fetchDocuments = useDocumentStore((s) => s.fetchDocuments);
+    const [webReady, setWebReady] = useState(false);
+    const [missing, setMissing] = useState(false);
+    const [selected, setSelected] = useState<Selected | null>(null);
+    const [sheet, setSheet] = useState(false);
+    const wide = useWide();
+    const scroller = useRef<HTMLDivElement>(null);
+    const lastTurn = useRef<HTMLElement>(null);
+
     useEffect(() => {
-        api.get('/providers/runtime').then((r) => setWeb(r.data.web)).catch(() => setWeb(null));
-    }, []);
-    const [draft, setDraft] = useState('');
-    const [selected, setSelected] = useState<{ msg: string; n: number } | null>(null);
-    const endRef = useRef<HTMLDivElement>(null);
+        if (signedIn) fetchDocuments();
+        api.get('/providers/runtime').then((r) => setWebReady(!!r.data.web?.ready)).catch(() => setWebReady(false));
+    }, [signedIn, fetchDocuments]);
+
+    // The address and the open conversation follow each other.
+    useEffect(() => {
+        setMissing(false);
+        if (sid && sid !== useChatStore.getState().sessionId) open(sid).then((ok) => setMissing(!ok));
+        if (!sid && useChatStore.getState().messages.length && !useChatStore.getState().isStreaming) reset();
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [sid]);
+    useEffect(() => {
+        if (sessionId && messages.length && sessionId !== sid) navigate(`/q/${sessionId}`, { replace: !sid });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [sessionId, messages.length > 0]);
 
     const turns = useMemo(() => {
         const out: { q: Message; a?: Message }[] = [];
-        messages.forEach((m) => {
-            if (m.role === 'user') out.push({ q: m });
-            else if (m.role === 'assistant' && out.length) out[out.length - 1].a = m;
-        });
+        messages.forEach((m) => { if (m.role === 'user') out.push({ q: m }); else if (out.length) out[out.length - 1].a = m; });
         return out;
     }, [messages]);
+    const last = turns[turns.length - 1]?.a;
 
-    useEffect(() => { endRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [messages]);
+    useEffect(() => { lastTurn.current?.scrollIntoView({ block: 'start', behavior: turns.length > 1 ? 'smooth' : 'auto' }); }, [turns.length]);
+    useEffect(() => { setSelected(null); setSheet(false); }, [sid, last?.id]);
 
-    const selMsg = selected ? messages.find((m) => m.id === selected.msg) : null;
-    const selEv = selMsg && selected ? selMsg.evidence?.[selected.n - 1] ?? null : null;
+    // Once the check is finished, open the worst problem, or the first source when there is none.
+    const settledId = last?.checked && last.status === 'done' ? last.id : null;
+    useEffect(() => {
+        if (!settledId || !last || selected) return;
+        const claims = last.claims ?? [];
+        const first = [claims.findIndex((c) => TONE[c.status] === 'wrong'), claims.findIndex(needsFix), claims.findIndex((c) => c.status === 'partial'), claims.findIndex((c) => c.markers.length)].find((i) => i >= 0);
+        if (first !== undefined) setSelected({ msg: last.id, claim: first, n: claims[first].line_marker ?? claims[first].markers[0] ?? null });
+        else if (last.evidence?.length) setSelected({ msg: last.id, claim: null, n: null, how: true });
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, [settledId]);
 
-    function submit(text = draft) {
-        const t = text.trim();
-        if (!t || isStreaming) return;
-        sendMessage(t);
-        setDraft('');
-    }
+    const pickClaim = (m: Message, i: number) => {
+        const c = m.claims?.[i];
+        setSelected({ msg: m.id, claim: i, n: c?.line_marker ?? c?.markers[0] ?? null });
+        setSheet(true);
+    };
+    const pickSource = (m: Message, n: number, claim: number | null) => { setSelected({ msg: m.id, claim, n }); setSheet(true); };
+    const settleAndMove = (m: Message, i: number, how: 'correct' | 'accept' | 'remove') => {
+        settle(m.id, i, how);
+        const claims = useChatStore.getState().messages.find((x) => x.id === m.id)?.claims ?? [];
+        const next = [...claims.keys()].map((k) => (k + i) % claims.length).find((k) => claims[k].status !== 'supported');
+        if (next !== undefined) setSelected({ msg: m.id, claim: next, n: claims[next].line_marker ?? claims[next].markers[0] ?? null });
+        else { setSheet(false); if (how === 'remove') setSelected({ msg: m.id, claim: null, n: null, how: true }); }
+    };
+
+    const selMsg = selected ? messages.find((m) => m.id === selected.msg) : undefined;
+    const selClaim = selMsg && selected?.claim != null ? selMsg.claims?.[selected.claim] ?? null : null;
+    const selEv = selected?.n ? selMsg?.evidence?.[selected.n - 1] : undefined;
+    const working = last && last.status !== 'done' && last.status !== 'error';
+
+    const pane = selected && !selected.how && selEv ? <SourcePane e={selEv} claim={selClaim} />
+        : selected && !selected.how && selClaim ? (
+            <div className="pt-2">
+                <p className="mb-7 text-sm leading-[21px]">{selMsg?.kind === 'draft' ? 'No passage in your documents says this, so there is no page to show.' : 'This sentence names no source, so there is no page to show.'}</p>
+                {!!selMsg?.evidence?.length && selMsg.kind !== 'draft' && <HowPane m={selMsg} onSource={(n) => pickSource(selMsg, n, null)} />}
+            </div>
+        )
+        : (selMsg ?? last)?.evidence?.length ? <HowPane m={(selMsg ?? last)!} onSource={(n) => pickSource((selMsg ?? last)!, n, null)} />
+        : <p className="pt-2 text-sm text-body">{working ? 'The page behind each sentence will open here.' : 'No documents were used for this answer.'}</p>;
+
+    if (!sid && !turns.length) return <Start webReady={webReady} onAsk={ask} onDraft={checkDraft} />;
 
     return (
         <div className="flex h-full bg-paper">
-            <div className="flex min-w-0 flex-1 flex-col">
-                <div className="flex-1 overflow-y-auto">
-                    <div className="mx-auto flex max-w-[760px] flex-col gap-12 px-6 py-9 lg:px-12">
-                        {!turns.length && (
-                            <div className="flex flex-col gap-6 pt-[12vh]">
-                                <h1 className="font-display text-[44px] font-extrabold leading-[46px] tracking-[-0.03em]">
-                                    Ask your documents.<br /><span className="text-body">Every sentence comes with its page.</span>
-                                </h1>
-                                <div className="flex flex-col gap-2">
-                                    {SUGGESTIONS.map((s) => (
-                                        <button key={s} onClick={() => submit(s)}
-                                            className="flex items-center gap-3 rounded-xl border border-rule px-4 py-3 text-left text-[15px] hover:border-[#C9D0C4]">
-                                            <Icon name="ask" className="h-[18px] w-[18px] shrink-0 text-assay" />{s}
-                                        </button>
-                                    ))}
-                                </div>
-                            </div>
+            <div className="flex min-w-0 flex-1 flex-col wide:w-[58%] wide:flex-none">
+                <div ref={scroller} className="flex-1 overflow-y-auto">
+                    <div className="mx-auto flex max-w-[860px] flex-col px-[18px] pb-16 sm:px-10 wide:mx-0 wide:ml-auto wide:pl-14 wide:pr-7">
+                        {isLoading && <p className="pt-10 text-sm text-body">Opening the conversation</p>}
+                        {missing && !isLoading && !turns.length && (
+                            <div className="pt-10"><h1 className="font-display text-[28px] font-semibold">This conversation is not here</h1>
+                                <p className="mt-2 text-sm text-body">It was removed, or it belongs to someone else. <Link to="/" className="font-medium text-assay">Ask something new</Link></p></div>
                         )}
-
-                        {turns.map(({ q, a }) => (
-                            <section key={q.id} className="flex flex-col gap-6">
-                                <h2 className="font-display text-[30px] font-bold leading-9 tracking-[-0.02em]">{q.content}</h2>
-                                {a && <StagePills m={a} />}
-                                {a && <Answer m={a} onCite={(n) => setSelected({ msg: a.id, n })} />}
-                                {a?.warnings?.length ? (
-                                    <div className="flex flex-col gap-1 text-[13px] text-conflict">
-                                        {a.warnings.map((w) => <span key={w} className="flex items-center gap-1.5"><Icon name="conflict" className="h-4 w-4" />{w}</span>)}
-                                    </div>
-                                ) : null}
-                                {a && a.status === 'done' && (
-                                    <div className="flex items-center gap-4 text-[13px] font-semibold">
-                                        <span className="text-ink">Sources</span>
-                                        <span className="flex items-center gap-1.5 text-assay"><Icon name="verify" className="h-4 w-4" strokeWidth={2} />{a.evidence?.length ?? 0} passages</span>
-                                        {a.confidence && <span className={clsx(a.confidence === 'high' ? 'text-assay' : a.confidence === 'medium' ? 'text-conflict' : 'text-dropped')}>Confidence {a.confidence}</span>}
-                                    </div>
-                                )}
-                                {a?.status === 'done' && a.claims?.length ? <Claims claims={a.claims} onCite={(n) => setSelected({ msg: a.id, n })} /> : null}
-                                {a?.evidence && <Sources ev={a.evidence} selected={selected?.msg === a.id ? selected.n : null}
-                                    onSelect={(n) => setSelected({ msg: a.id, n })} />}
-                            </section>
+                        {turns.map(({ q, a }, i) => (
+                            <Turn key={q.id} q={q} a={a} wide={wide} innerRef={i === turns.length - 1 ? lastTurn : undefined}
+                                active={selected?.msg === a?.id ? selected?.claim ?? null : null} tall={i === turns.length - 1 && turns.length > 1}
+                                onClaim={(k) => a && pickClaim(a, k)} onSource={(n, c) => a && pickSource(a, n, c)}
+                                onSettle={(k, how) => a && settleAndMove(a, k, how)}
+                                onHow={() => { if (a) { setSelected({ msg: a.id, claim: null, n: null, how: true }); setSheet(true); } }} />
                         ))}
-                        <div ref={endRef} />
                     </div>
                 </div>
-
-                <div className="mx-auto w-full max-w-[760px] px-6 pb-6 lg:px-12">
-                    <form onSubmit={(e) => { e.preventDefault(); submit(); }}
-                        className="flex items-center gap-3 rounded-[14px] border border-[#D5DBD0] bg-paper py-2 pl-[18px] pr-2 focus-within:border-ink">
-                        <input value={draft} onChange={(e) => setDraft(e.target.value)} placeholder={turns.length ? 'Ask a follow up' : 'Ask a question about your documents'}
-                            className="flex-1 bg-transparent py-2 text-[15px] outline-none placeholder:text-muted" />
-                        {web?.ready && (
-                            <button type="button" onClick={() => setUseWeb(!useWeb)} aria-pressed={useWeb}
-                                title={web.mode === 'auto' ? 'The web is also searched when documents have nothing' : 'Search the web for this question'}
-                                className={clsx('flex h-8 items-center gap-1.5 rounded-lg px-2.5 text-xs font-medium',
-                                    useWeb ? 'bg-ink text-white' : 'bg-bench text-body')}>
-                                <Icon name="web" className={clsx('h-4 w-4', useWeb && 'text-lime')} />Web
-                            </button>
-                        )}
-                        {turns.length > 0 && !isStreaming && (
-                            <button type="button" onClick={() => { clearMessages(); setSelected(null); }} className="text-xs text-body">New</button>
-                        )}
-                        {isStreaming ? (
-                            <button type="button" onClick={cancelStream} className="flex h-10 items-center rounded-[10px] bg-bench px-3 text-sm font-medium">Stop</button>
-                        ) : (
-                            <button type="submit" disabled={!draft.trim()} aria-label="Ask"
-                                className="flex h-10 w-10 items-center justify-center rounded-[10px] bg-lime disabled:opacity-50">
-                                <svg viewBox="0 0 16 16" className="h-4 w-4" fill="none" stroke="#0E1510" strokeWidth={2} strokeLinecap="round" strokeLinejoin="round"><path d="M8 13V3M3.5 7.5 8 3l4.5 4.5" /></svg>
-                            </button>
-                        )}
-                    </form>
-                </div>
+                {!missing && (
+                    <div className="mx-auto w-full max-w-[860px] px-[18px] pb-4 sm:px-10 wide:mx-0 wide:ml-auto wide:pl-14 wide:pr-7">
+                        <Composer mode="ask" webReady={webReady} onSend={ask} />
+                    </div>
+                )}
             </div>
 
-            <aside className={clsx('hidden w-[440px] shrink-0 border-l border-rule bg-[#EEF1EA] xl:block', !turns.length && 'xl:hidden')}>
-                <EvidencePane e={selEv} n={selected?.n ?? null} onClose={() => setSelected(null)} />
-            </aside>
+            {wide && <aside className="min-w-0 flex-1 overflow-y-auto bg-desk px-7 py-4" aria-label="Source"><div className="max-w-[760px]">{pane}</div></aside>}
 
-            {/* Below desktop width the evidence opens as a sheet over the chat */}
-            {selected && (
-                <div className="fixed inset-0 z-50 xl:hidden" role="dialog" aria-modal="true" aria-label="Evidence">
-                    <div className="absolute inset-0 bg-ink/30" onClick={() => setSelected(null)} />
-                    <div className="absolute inset-x-0 bottom-0 max-h-[85vh] overflow-y-auto rounded-t-[18px] bg-[#EEF1EA] shadow-2xl">
-                        <div className="sticky top-0 z-10 flex justify-center bg-[#EEF1EA] pt-2.5"><span className="h-1 w-10 rounded-full bg-[#C9D0C3]" /></div>
-                        <EvidencePane e={selEv} n={selected?.n ?? null} onClose={() => setSelected(null)} />
-                    </div>
-                </div>
+            {!wide && sheet && selected && (
+                <Sheet onClose={() => setSheet(false)} title={selClaim && selClaim.status !== 'supported' ? 'Check this sentence' : selected.how ? '' : 'Source'}>
+                    {selClaim && selClaim.status !== 'supported' && selMsg && selected.claim !== null && (
+                        <div className="mb-4 rounded-xl bg-paper p-1.5">
+                            <p className="px-4 pb-2 pt-3 font-prose text-[19px] leading-7">{selClaim.text}</p>
+                            <Note big open claim={selClaim} draft={selMsg.kind === 'draft'} onOpen={() => {}} onSettle={(how) => settleAndMove(selMsg, selected.claim!, how)} />
+                        </div>
+                    )}
+                    {pane}
+                </Sheet>
             )}
+        </div>
+    );
+}
+
+interface TurnProps {
+    q: Message; a?: Message; wide: boolean; active: number | null; tall: boolean; innerRef?: React.RefObject<HTMLElement>;
+    onClaim: (i: number) => void; onSource: (n: number, claim: number | null) => void;
+    onSettle: (i: number, how: 'correct' | 'accept' | 'remove') => void; onHow: () => void;
+}
+
+function Turn({ q, a, wide, active, tall, innerRef, onClaim, onSource, onSettle, onHow }: TurnProps) {
+    const { retry, undo } = useChatStore();
+    const text = useRef<HTMLDivElement>(null);
+    const [copied, setCopied] = useState(false);
+    const draft = q.kind === 'draft' || a?.kind === 'draft';
+    const claims = a?.claims ?? [];
+    const marked = claims.some((c) => c.status !== 'supported');
+    async function copy() {
+        if (!a) return;
+        const used = [...new Set([...a.content.matchAll(/\[(\d{1,3})\]/g)].map((m) => Number(m[1])))].sort((x, y) => x - y);
+        const list = used.map((n) => { const e = a.evidence?.[n - 1]; return e ? `[${n}] ${e.source_name}${e.locator.page ? `, page ${e.locator.page}` : ''}` : ''; }).filter(Boolean).join('\n');
+        await navigator.clipboard.writeText(a.content + (list ? `\n\nSources\n${list}` : ''));
+        setCopied(true);
+        setTimeout(() => setCopied(false), 1800);
+    }
+    return (
+        <section ref={innerRef} className={clsx('scroll-mt-2 pt-8 sm:pt-9', tall && 'min-h-[70vh]')}>
+            <h2 className={clsx('max-w-[640px] whitespace-pre-line font-display font-semibold tracking-[-0.02em]',
+                !draft && q.content.length > 160 ? 'text-[21px] leading-7' : 'text-[25px] leading-[30px] sm:text-[32px] sm:leading-[38px]')}>
+                {draft ? 'Your draft, checked' : q.content}
+            </h2>
+            {a?.rewritten && <p className="mt-2.5 text-sm text-body">Read as: {a.rewritten}</p>}
+            {a && (
+                <>
+                    <div className="mb-6 mt-4"><CheckLine m={a} onClaim={onClaim} onUndo={() => undo(a.id)} /></div>
+                    {a.status === 'error' && (
+                        <div className="mb-5 max-w-[560px] rounded-xl bg-wrong-wash px-4 py-3 text-sm leading-[21px]">
+                            <p>{a.error || 'Something went wrong.'}</p>
+                            <button type="button" onClick={() => retry(a.id)} className="mt-2 h-8 rounded-lg bg-ink px-3 text-[13px] font-medium text-white">Try again</button>
+                        </div>
+                    )}
+                    <div className={clsx(wide && 'grid grid-cols-[minmax(0,1fr)_228px] gap-7')}>
+                        <div ref={text} className="min-w-0 max-w-[600px]">
+                            {!!a.blocks?.length && <div className="mb-5"><DataBlocks blocks={a.blocks} /></div>}
+                            <AnswerText text={a.content} claims={a.claims} active={active} onClaim={onClaim} onSource={onSource} />
+                        </div>
+                        {wide && marked && <Margin text={text} claims={claims} active={active} draft={draft} onOpen={onClaim} onSettle={onSettle} />}
+                    </div>
+                    {!!a.warnings?.length && <ul className="mt-2 max-w-[600px] text-[13px] leading-5 text-over">{[...new Set(a.warnings)].map((w) => <li key={w}>{w}</li>)}</ul>}
+                    {a.status === 'done' && a.content && (
+                        <div className="-ml-2 mt-3 flex flex-wrap items-center text-[13px] font-medium text-assay">
+                            <button type="button" onClick={copy} className="h-9 rounded-lg px-2 hover:bg-desk">{copied ? 'Copied with its sources' : 'Copy'}</button>
+                            {!!a.evidence?.length && <button type="button" onClick={onHow} className="h-9 rounded-lg px-2 hover:bg-desk">How it was found</button>}
+                        </div>
+                    )}
+                </>
+            )}
+        </section>
+    );
+}
+
+function Sheet({ title, children, onClose }: { title: string; children: React.ReactNode; onClose: () => void }) {
+    const box = useRef<HTMLDivElement>(null);
+    useEffect(() => {
+        const before = document.activeElement as HTMLElement | null;
+        box.current?.focus();
+        const key = (e: KeyboardEvent) => { if (e.key === 'Escape') onClose(); };
+        document.addEventListener('keydown', key);
+        return () => { document.removeEventListener('keydown', key); before?.focus?.(); };
+        // eslint-disable-next-line react-hooks/exhaustive-deps
+    }, []);
+    return (
+        <div className="fixed inset-0 z-50" role="dialog" aria-modal="true" aria-label={title || 'How it was found'}>
+            <div className="absolute inset-0 bg-ink/40" onClick={onClose} />
+            <div ref={box} tabIndex={-1} className="absolute inset-x-0 bottom-0 flex max-h-[90dvh] flex-col rounded-t-2xl bg-desk outline-none sm:inset-y-0 sm:left-auto sm:right-0 sm:max-h-none sm:w-[560px] sm:rounded-none">
+                <div className="flex h-14 shrink-0 items-center px-[18px]"><p className="flex-1 text-[15px] font-semibold">{title}</p>
+                    <button type="button" onClick={onClose} className="-mr-2 h-11 px-2 text-[15px] font-medium text-assay">Done</button></div>
+                <div className="overflow-y-auto px-[18px] pb-8">{children}</div>
+            </div>
+        </div>
+    );
+}
+
+function Outcome({ s }: { s?: ClaimSummary | null }) {
+    if (!s?.sentences) return null;
+    if (s.wrong) return <span className="text-wrong">{s.wrong} to fix</span>;
+    if (s.look) return <span className="text-over">{s.look} worth a look</span>;
+    return <span className="text-assay">{s.sentences === 1 ? 'Holds up' : `All ${s.sentences} hold up`}</span>;
+}
+
+function Start({ webReady, onAsk, onDraft }: { webReady: boolean; onAsk: (q: string) => void; onDraft: (t: string) => void }) {
+    const [mode, setMode] = useState<'ask' | 'draft'>('ask');
+    const [earlier, setEarlier] = useState<SessionInfo[]>([]);
+    const [all, setAll] = useState(false);
+    const signedIn = useAuthStore((s) => s.isAuthenticated);
+    const { documents, isLoading } = useDocumentStore();
+    useEffect(() => { chatService.sessions(100).then((s) => setEarlier(s.filter((x) => x.title))).catch(() => setEarlier([])); }, []);
+    const empty = signedIn && !isLoading && !documents.length;
+    return (
+        <div className="h-full overflow-y-auto bg-paper">
+            <div className="mx-auto max-w-[796px] px-[18px] pb-16 pt-12 sm:pt-[14vh]">
+                <h1 className="font-display text-[32px] font-semibold leading-[37px] tracking-[-0.025em] sm:text-[44px] sm:leading-[50px]">Ask your documents, then see which sentences hold up.</h1>
+                <div className="mb-3 mt-8 flex gap-5 text-[15px]" role="tablist">
+                    {([['ask', 'Ask a question'], ['draft', 'Check a draft']] as const).map(([k, label]) => (
+                        <button key={k} type="button" role="tab" aria-selected={mode === k} onClick={() => setMode(k)}
+                            className={clsx('h-9 border-b-2', mode === k ? 'border-ink font-semibold' : 'border-transparent text-body hover:text-ink')}>{label}</button>
+                    ))}
+                </div>
+                <Composer key={mode} mode={mode} large webReady={webReady} onSend={mode === 'ask' ? onAsk : onDraft} />
+                {mode === 'draft' && <p className="mt-3 text-sm leading-[21px] text-body">Each sentence is looked up in your documents and marked if they say something else, or nothing at all.</p>}
+                {empty && <p className="mt-4 text-sm">You have no documents yet. <Link to="/documents" className="font-medium text-assay hover:underline">Add your first files</Link></p>}
+                {!!earlier.length && (
+                    <section className="mt-11">
+                        <h2 className="mb-2 text-sm font-semibold">Earlier questions</h2>
+                        <ul className="border-t border-rule">
+                            {earlier.slice(0, all ? undefined : 6).map((s) => (
+                                <li key={s.id} className="border-b border-rule">
+                                    <Link to={`/q/${s.id}`} className="flex min-h-11 items-center gap-4 py-2 hover:bg-desk">
+                                        <span className="min-w-0 flex-1 truncate font-prose text-[17px]">{s.title}</span>
+                                        <span className="shrink-0 text-[13px] font-medium"><Outcome s={s.summary} /></span>
+                                    </Link>
+                                </li>
+                            ))}
+                        </ul>
+                        {earlier.length > 6 && !all && <button type="button" onClick={() => setAll(true)} className="mt-2 h-9 text-sm font-medium text-assay">Show all {earlier.length}</button>}
+                    </section>
+                )}
+            </div>
         </div>
     );
 }

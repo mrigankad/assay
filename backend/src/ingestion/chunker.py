@@ -104,9 +104,14 @@ class HierarchicalChunker:
                     continue
 
                 if _is_table_block(block):
+                    # The line above a table ("$ in millions", "Table 3: ...") changes what its figures mean: keep them together.
+                    caption = para_buf[-1] if para_buf and not overlap_only and len(para_buf[-1]) <= 160 else ""
+                    if caption:
+                        para_buf.pop()
+                        buf_tokens -= estimate_tokens(caption)
                     flush()
                     para_buf, buf_tokens = [], 0
-                    chunks.extend(self._table_chunks(document_id, doc, title, block, page.page, list(section_path)))
+                    chunks.extend(self._table_chunks(document_id, doc, title, block, page.page, list(section_path), caption))
                     continue
 
                 # Long paragraph: split by sentences into windows.
@@ -234,18 +239,19 @@ class HierarchicalChunker:
         )
 
     def _table_chunks(self, document_id: str, doc: ParsedDocument, title: str, table_md: str, page: int,
-                      section_path: List[str]) -> List[Chunk]:
+                      section_path: List[str], caption: str = "") -> List[Chunk]:
+        lead = caption + "\n" if caption else ""
         out: List[Chunk] = []
         rows = [r for r in table_md.splitlines() if r.strip()]
         header_rows = rows[:2]
         body = rows[2:]
         max_rows = max(8, (self.chunk_size * 4) // max(40, len(rows[0]) if rows else 40))
         if len(body) <= max_rows:
-            out.append(self._make_chunk(document_id, doc, title, table_md, page, section_path, ContentType.TABLE, ChunkLevel.TABLE_DATA))
+            out.append(self._make_chunk(document_id, doc, title, lead + table_md, page, section_path, ContentType.TABLE, ChunkLevel.TABLE_DATA))
         else:
             for i in range(0, len(body), max_rows):
                 part = "\n".join(header_rows + body[i:i + max_rows])
-                out.append(self._make_chunk(document_id, doc, title, part, page, section_path, ContentType.TABLE, ChunkLevel.TABLE_DATA))
+                out.append(self._make_chunk(document_id, doc, title, lead + part, page, section_path, ContentType.TABLE, ChunkLevel.TABLE_DATA))
         if len(body) > 3:
             cols = [c.strip() for c in rows[0].strip("|").split("|")] if rows else []
             summary = f"Table with {len(body)} rows and columns: {', '.join(cols[:12])}." if cols else f"Table with {len(body)} rows."

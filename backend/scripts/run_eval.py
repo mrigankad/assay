@@ -22,8 +22,8 @@ async def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--dataset", required=True)
     parser.add_argument("--top-k", type=int, default=8)
-    parser.add_argument("--judge", action="store_true", help="LLM-judged faithfulness/relevancy (needs NVIDIA_API_KEY)")
-    parser.add_argument("--answer", action="store_true", help="Generate answers (needs NVIDIA_API_KEY)")
+    parser.add_argument("--judge", action="store_true", help="LLM-judged faithfulness/relevancy ")
+    parser.add_argument("--answer", action="store_true", help="Write and check the answers too, with the models you have set up")
     parser.add_argument("--backend", default=None)
     parser.add_argument("--out", default=None)
     args = parser.parse_args()
@@ -45,11 +45,14 @@ async def main() -> int:
     print(f"hit_rate={report.hit_rate} mrr={report.mrr} context_recall={report.context_recall}")
     print(f"answer_substring_recall={report.answer_substring_recall} citation_rate={report.citation_rate} "
           f"faithfulness={report.faithfulness} relevancy={report.relevancy}")
+    if report.passed is not None:
+        print(f"passed={report.passed}/{report.cases} sentences_that_hold={report.claims_hold_rate} "
+              f"mistakes_caught={report.mistakes_caught} good_sentences_passed={report.good_sentences_passed}")
     print(f"p50_retrieval_ms={report.p50_retrieval_ms} p95_retrieval_ms={report.p95_retrieval_ms}")
     for t, m in report.by_type.items():
         print(f"  {t:12s} cases={m['cases']} hit_rate={m['hit_rate']} mrr={m['mrr']}")
     for r in report.results:
-        if r.error or not r.hit_at_k:
+        if r.error or (not r.passed if r.passed is not None else r.looks_for_page and not r.hit_at_k):
             print(f"  MISS {r.question[:70]!r} top={r.top_sources[:3]} err={r.error}")
     print(f"report: {out}")
     return 0

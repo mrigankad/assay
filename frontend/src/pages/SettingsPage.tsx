@@ -112,7 +112,6 @@ export function SettingsPage() {
         <div className="h-full overflow-y-auto bg-paper">
             <div className="mx-auto flex max-w-[880px] flex-col gap-7 px-6 py-9 lg:px-12">
                 <div className="flex flex-col gap-2">
-                    <span className="text-[13px] text-body">Workspace · Settings</span>
                     <h1 className="font-display text-[34px] font-bold leading-none">Settings</h1>
                 </div>
 

@@ -30,6 +30,8 @@ class ExecutionResult:
     data_results: List[Any] = field(default_factory=list)      # QueryResult objects from data.query steps
     blocks: List[Dict[str, Any]] = field(default_factory=list)  # table / chart blocks for the UI
     clarification: Optional[str] = None
+    searches: List[str] = field(default_factory=list)          # what careful reading searched for
+    seen: int = 0                                              # how many passages it looked over
 
     @property
     def is_empty(self) -> bool:
@@ -111,6 +113,40 @@ class PlanExecutor:
                 record.status, record.error = "error", str(exc)
         record.latency_ms = round((time.perf_counter() - started) * 1000, 1)
         return result, record
+
+    async def execute_careful(self, query: str, llm: Any, filters: Optional[RetrievalFilters] = None,
+                              max_context_tokens: Optional[int] = None, usage=None, use_web: bool = False) -> ExecutionResult:
+        """Careful reading (see careful.py). The access filters apply to every search it makes."""
+        from .careful import careful_read
+        result = ExecutionResult(backend=self.adapter.name)
+        started = time.perf_counter()
+        record = ToolCallRecord(tool="knowledge.careful", step_id="s1", backend=self.adapter.name, input_summary=query[:120])
+        errors: List[str] = []
+
+        async def search(q: str) -> List[RetrievedChunk]:
+            res, rec = await self._run_step("s1", RetrievalRequest(query=q, top_k=12, filters=filters or RetrievalFilters(), rerank=False))
+            if res is None:
+                errors.append(rec.error or "search failed")
+                return []
+            return res.chunks
+
+        read = await careful_read(query, search, llm, usage=usage)
+        record.latency_ms = round((time.perf_counter() - started) * 1000, 1)
+        record.result_count = len(read.chunks)
+        record.status = "ok" if read.chunks else ("error" if errors else "empty")
+        record.error = errors[0] if errors and not read.chunks else None
+        result.tool_calls.append(record)
+        result.searches, result.seen = read.searches, read.seen
+        if errors:
+            result.warnings.append(f"Retrieval failed for {len(errors)} of {len(read.searches)} searches: {errors[0]}")
+        if read.chunks:
+            built = self.context_builder.build(read.chunks, max_tokens=max_context_tokens)
+            result.chunks, result.evidence, result.context = built.chunks, built.evidence, built.text
+        from src.web import web_mode
+        mode = web_mode()
+        if (mode in ("ask", "auto") and use_web) or (mode == "auto" and not result.evidence):
+            await self._add_web(result, query)
+        return result
 
     async def execute(
         self,

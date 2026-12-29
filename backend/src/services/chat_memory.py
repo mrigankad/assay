@@ -53,6 +53,24 @@ class ChatMemory:
         history = await self.get_history(session_id, limit=limit)
         return [{"role": m["role"], "content": m["content"]} for m in history]
 
+    async def revise(self, session_id: str, message_id: str, content: str, claims: List[Dict[str, Any]], summary: Dict[str, Any]) -> bool:
+        """Save a corrected answer. What the model first wrote is kept beside it."""
+        async with session_scope() as db:
+            msg = await db.get(ChatMessage, _uuid_or_none(message_id)) if _uuid_or_none(message_id) else None
+            if msg is None or msg.session_id != session_id or msg.role != "assistant":
+                return False
+            meta = dict(msg.message_metadata or {})
+            meta.setdefault("first_text", msg.content)
+            meta.update(claims=claims, summary=summary)
+            msg.content, msg.message_metadata = content, meta
+        return True
+
+    async def owns(self, session_id: str, user_id: Optional[str]) -> bool:
+        """True when this person may read, continue or clear the session. A new session belongs to whoever starts it."""
+        async with session_scope() as db:
+            session = await db.get(ChatSession, session_id)
+        return session is None or self.session_owner_ok(session, user_id)
+
     async def clear(self, session_id: str) -> None:
         async with session_scope() as db:
             await db.execute(delete(ChatMessage).where(ChatMessage.session_id == session_id))
@@ -61,10 +79,17 @@ class ChatMemory:
         async with session_scope() as db:
             q = select(ChatSession).order_by(desc(ChatSession.updated_at)).limit(limit)
             uid = _uuid_or_none(user_id)
-            if uid is not None:
-                q = q.where(ChatSession.user_id == uid)
+            q = q.where(ChatSession.user_id == uid) if uid is not None else q.where(ChatSession.user_id.is_(None))
             rows = (await db.execute(q)).scalars().all()
-        return [{"id": s.id, "title": s.title, "created_at": s.created_at.isoformat() if s.created_at else None,
+            ids = [s.id for s in rows]
+            last: Dict[str, Any] = {}
+            if ids:
+                for sid, meta in (await db.execute(
+                    select(ChatMessage.session_id, ChatMessage.message_metadata)
+                    .where(ChatMessage.session_id.in_(ids), ChatMessage.role == "assistant").order_by(ChatMessage.created_at)
+                )).all():
+                    last[sid] = (meta or {}).get("summary")
+        return [{"id": s.id, "title": s.title, "summary": last.get(s.id), "created_at": s.created_at.isoformat() if s.created_at else None,
                  "updated_at": s.updated_at.isoformat() if s.updated_at else None} for s in rows]
 
     def session_owner_ok(self, session: ChatSession, user_id: Optional[str]) -> bool:

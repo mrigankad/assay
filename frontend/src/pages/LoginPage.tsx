@@ -169,7 +169,7 @@ export function LoginPage() {
 
                 <p className="flex items-center gap-2 text-xs text-muted">
                     <Icon name="verify" className="h-3.5 w-3.5" />
-                    Self-hosted. Your documents never leave this workspace.
+                    Runs on your own server. Text goes only to the models you choose.
                 </p>
             </div>
 
@@ -181,7 +181,7 @@ export function LoginPage() {
                             Every answer, tested against the page it came from.
                         </p>
                         <div className="flex flex-wrap gap-2 text-[13px] text-[#D6DDD7]">
-                            {['Claim-level citations', 'Any model', 'Self-hosted'].map((t) => (
+                            {['Every sentence checked', 'Any model', 'Your own server'].map((t) => (
                                 <span key={t} className="rounded-full border border-[#2A352D] bg-ink/70 px-[11px] py-1.5">{t}</span>
                             ))}
                         </div>

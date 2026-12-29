@@ -73,6 +73,7 @@ htmlcov/
 uploads/
 documents/
 *.pdf
+!samples/*.pdf
 *.docx
 
 # Database

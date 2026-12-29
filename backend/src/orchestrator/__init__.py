@@ -2,8 +2,7 @@
 Orchestrator: route → plan → execute tools → assemble evidence → synthesize once → trace.
 
 Kept deliberately as *one* orchestrator with tools rather than a swarm of agents.
-The legacy multi-agent package under ``src/agents`` remains available for
-experimentation via ``/api/agents``.
+
 """
 
 from .router import QueryRouter, RouteDecision

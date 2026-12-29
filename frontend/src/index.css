@@ -1,438 +1,67 @@
 @import "tailwindcss";
+@import "@fontsource-variable/geist";
+@import "@fontsource-variable/funnel-display";
+@import "@fontsource-variable/newsreader/opsz.css";
 
-/* Custom theme configuration for Tailwind v4 */
+/* The same names and values as the "Assay V2" design file. */
 @theme {
-  /* Assay palette: ink, lime (fills only), assay green (text), bench */
+  --breakpoint-wide: 73.75rem;
+
   --color-ink: #0E1510;
-  --color-body: #56605A;
-  --color-muted: #8A948C;
-  --color-rule: #E4E8E0;
-  --color-bench: #F5F7F2;
+  --color-body: #4A544D;
+  --color-muted: #6E7870;
+  --color-rule: #DFE4DB;
+  --color-desk: #F1F3EE;
+  --color-bench: #F1F3EE;
   --color-paper: #FFFFFF;
-  --color-lime: #C6F432;
-  --color-lime-wash: #E3F9A6;
+  --color-lime: #C6F432;          /* a highlighter: fills only, never text */
+  --color-lime-wash: #EDFBC4;
   --color-assay: #137A3F;
   --color-assay-wash: #EAF3E3;
-  --color-dropped: #D9422F;
-  --color-conflict: #B07A00;
+  --color-wrong: #C8321F;
+  --color-wrong-wash: #FCEBE7;
+  --color-over: #8A5C00;
+  --color-over-wash: #FFF3D1;
+  --color-dropped: #C8321F;
+  --color-conflict: #8A5C00;
 
-  /* Legacy scales remapped so older screens inherit the brand */
-  --color-primary-50: #f3faeb;
-  --color-primary-100: #eaf3e3;
-  --color-primary-200: #d3ebc2;
-  --color-primary-300: #a9d98a;
-  --color-primary-400: #5fb36a;
-  --color-primary-500: #1f9150;
-  --color-primary-600: #137a3f;
-  --color-primary-700: #0f6232;
-  --color-primary-800: #0d4d28;
-  --color-primary-900: #0b3d20;
-  --color-primary-950: #062613;
-  --color-nvidia: #C6F432;
-  --color-nvidia-dark: #137A3F;
-
-  /* dark-* was a dark slate theme; inverted onto Assay's light ground */
-  --color-dark-50: #0E1510;
-  --color-dark-100: #1A241D;
-  --color-dark-200: #2B332D;
-  --color-dark-300: #3E4640;
-  --color-dark-400: #56605A;
-  --color-dark-500: #7B847D;
-  --color-dark-600: #B7BEB3;
-  --color-dark-700: #E4E8E0;
-  --color-dark-800: #EEF1EA;
-  --color-dark-900: #F5F7F2;
-  --color-dark-950: #FFFFFF;
-
-  /* Fonts */
-  --font-sans: 'Geist', system-ui, -apple-system, sans-serif;
-  --font-display: 'Funnel Display', 'Geist', system-ui, sans-serif;
-  --font-prose: 'Newsreader', Georgia, serif;
-
-  /* Animations */
-  --animate-fade-in: fade-in 0.3s ease-out;
-  --animate-slide-up: slide-up 0.3s ease-out;
-  --animate-pulse-glow: pulse-glow 2s infinite;
-
-  @keyframes fade-in {
-    from {
-      opacity: 0;
-    }
-
-    to {
-      opacity: 1;
-    }
-  }
-
-  @keyframes slide-up {
-    from {
-      opacity: 0;
-      transform: translateY(10px);
-    }
-
-    to {
-      opacity: 1;
-      transform: translateY(0);
-    }
-  }
-
-  @keyframes pulse-glow {
-
-    0%,
-    100% {
-      box-shadow: 0 0 20px rgba(198, 244, 50, 0.3);
-    }
-
-    50% {
-      box-shadow: 0 0 40px rgba(198, 244, 50, 0.5);
-    }
-  }
+  --font-sans: 'Geist Variable', system-ui, -apple-system, 'Segoe UI', sans-serif;
+  --font-display: 'Funnel Display Variable', 'Geist Variable', system-ui, sans-serif;
+  --font-prose: 'Newsreader Variable', Georgia, serif;
 }
 
-/* Base styles */
-html {
-  scroll-behavior: smooth;
+@layer base {
+  html { -webkit-text-size-adjust: 100%; }
+  body { font-family: var(--font-sans); background: var(--color-paper); color: var(--color-ink); }
+  button, [role="button"] { cursor: pointer; }
+  button:disabled { cursor: default; }
+  :focus-visible { outline: 2px solid var(--color-assay); outline-offset: 2px; border-radius: 4px; }
+  textarea:focus-visible, input:focus-visible { outline: none; }
+  cite { font-style: normal; }
+  ::selection { background: var(--color-lime); color: var(--color-ink); }
 }
 
-body {
-  font-family: var(--font-sans);
-  background: #FFFFFF;
-  min-height: 100vh;
-}
+* { scrollbar-width: thin; scrollbar-color: #C9D0C4 transparent; }
 
-/* Scrollbar styling */
-::-webkit-scrollbar {
-  width: 8px;
-  height: 8px;
-}
+/* Answers and passages: markdown written by a model or found in a document. */
+.answer > :first-child { margin-top: 0; }
+.answer > :last-child { margin-bottom: 0; }
+.answer p { margin: 0 0 0.8em; }
+.answer h1, .answer h2, .answer h3, .answer h4 { font-family: var(--font-display); font-weight: 600; font-size: 1.05em; line-height: 1.35; margin: 1.3em 0 0.4em; }
+.answer ul, .answer ol { margin: 0 0 0.8em; padding-left: 1.25em; }
+.answer ul { list-style: disc; }
+.answer ol { list-style: decimal; }
+.answer li { margin-bottom: 0.3em; padding-left: 0.15em; }
+.answer li > p { margin-bottom: 0.3em; }
+.answer li::marker { color: var(--color-muted); }
+.answer strong { font-weight: 600; }
+.answer blockquote { margin: 0 0 0.8em; padding: 0.6em 1em; background: var(--color-desk); border-radius: 8px; }
+.answer code { font-family: ui-monospace, 'Cascadia Code', Consolas, monospace; font-size: 0.82em; background: var(--color-desk); padding: 0.1em 0.3em; border-radius: 4px; }
+.answer pre { overflow-x: auto; background: var(--color-desk); border-radius: 8px; padding: 0.8em 1em; margin: 0 0 0.8em; }
+.answer pre code { padding: 0; }
+.answer th { text-align: left; font-weight: 600; padding: 0.5em 1em 0.5em 0; border-bottom: 1px solid var(--color-ink); vertical-align: bottom; }
+.answer td { padding: 0.5em 1em 0.5em 0; border-bottom: 1px solid var(--color-rule); vertical-align: top; font-variant-numeric: tabular-nums; }
 
-::-webkit-scrollbar-track {
-  background: #F5F7F2;
-  border-radius: 4px;
-}
-
-::-webkit-scrollbar-thumb {
-  background: #C9D0C4;
-  border-radius: 4px;
-}
-
-::-webkit-scrollbar-thumb:hover {
-  background: #8A948C;
-}
-
-/* Code blocks */
-pre {
-  background: #F5F7F2 !important;
-  border-radius: 8px;
-  padding: 1rem;
-  overflow-x: auto;
-}
-
-code {
-  font-family: 'Geist Mono', ui-monospace, monospace;
-  font-size: 0.875rem;
-}
-
-/* Markdown styling */
-.prose-invert h1,
-.prose-invert h2,
-.prose-invert h3 {
-  color: #0E1510;
-  font-weight: 600;
-}
-
-.prose-invert p {
-  color: #2B332D;
-  line-height: 1.7;
-}
-
-.prose-invert ul,
-.prose-invert ol {
-  color: #2B332D;
-}
-
-.prose-invert strong {
-  color: #137A3F;
-}
-
-/* Glass effect */
-.glass {
-  background: rgba(255, 255, 255, 0.92);
-  backdrop-filter: blur(12px);
-  border: 1px solid #E4E8E0;
-}
-
-/* Gradient text */
-.gradient-text {
-  background: linear-gradient(135deg, #C6F432 0%, #C6F432 100%);
-  -webkit-background-clip: text;
-  -webkit-text-fill-color: transparent;
-  background-clip: text;
-}
-
-/* Chat bubble animations */
-.message-enter {
-  animation: slide-up 0.3s ease-out;
-}
-
-/* Typing indicator */
-.typing-dot {
-  animation: typing-bounce 1.4s infinite ease-in-out both;
-}
-
-.typing-dot:nth-child(1) {
-  animation-delay: -0.32s;
-}
-
-.typing-dot:nth-child(2) {
-  animation-delay: -0.16s;
-}
-
-.typing-dot:nth-child(3) {
-  animation-delay: 0s;
-}
-
-@keyframes typing-bounce {
-
-  0%,
-  80%,
-  100% {
-    transform: scale(0.6);
-    opacity: 0.5;
-  }
-
-  40% {
-    transform: scale(1);
-    opacity: 1;
-  }
-}
-
-/* File drop zone */
-.dropzone-active {
-  border-color: #137A3F;
-  background: rgba(198, 244, 50, 0.1);
-}
-
-/* Source citation badge */
-.source-badge {
-  background: linear-gradient(135deg, rgba(198, 244, 50, 0.2) 0%, rgba(198, 244, 50, 0.2) 100%);
-  border: 1px solid rgba(198, 244, 50, 0.3);
-}
-
-/* Enhanced Markdown Content Styling */
-.markdown-content {
-  font-size: 0.9375rem;
-  line-height: 1.7;
-  color: #2B332D;
-}
-
-.markdown-content>*:first-child {
-  margin-top: 0 !important;
-}
-
-.markdown-content>*:last-child {
-  margin-bottom: 0 !important;
-}
-
-/* List styling enhancements */
-.markdown-content ul,
-.markdown-content ol {
-  padding-left: 0;
-  list-style: none;
-}
-
-.markdown-content li {
-  padding-left: 0;
-}
-
-.markdown-content li::marker {
-  display: none;
-}
-
-/* Table enhancements */
-.markdown-content table {
-  border-collapse: collapse;
-  width: 100%;
-}
-
-.markdown-content table th {
-  background: rgba(198, 244, 50, 0.1);
-}
-
-.markdown-content table tr:nth-child(even) td {
-  background: #F5F7F2;
-}
-
-.markdown-content table tr:hover td {
-  background: rgba(198, 244, 50, 0.05);
-}
-
-/* Code block enhancements */
-.markdown-content pre {
-  margin: 1rem 0;
-  background: #F5F7F2 !important;
-  border: 1px solid #E4E8E0;
-}
-
-.markdown-content code {
-  font-family: 'JetBrains Mono', 'Geist Mono', ui-monospace, monospace;
-}
-
-/* Link hover effects */
-.markdown-content a {
-  transition: all 0.2s ease;
-}
-
-.markdown-content a:hover {
-  text-shadow: 0 0 8px rgba(198, 244, 50, 0.3);
-}
-
-/* Smooth transitions */
-.markdown-content * {
-  transition: background-color 0.2s ease, color 0.2s ease;
-}
-
-/* Selection styling */
-.markdown-content ::selection {
-  background: rgba(198, 244, 50, 0.3);
-  color: white;
-}
-
-/* Number indicators for ordered lists */
-.markdown-content ol {
-  counter-reset: list-counter;
-}
-
-.markdown-content ol>li {
-  counter-increment: list-counter;
-}
-
-.markdown-content ol>li>span:first-child::before {
-  content: counter(list-counter);
-  position: absolute;
-  left: 0;
-  top: 0;
-  width: 1.5rem;
-  height: 1.5rem;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: rgba(198, 244, 50, 0.2);
-  color: #137A3F;
-  border-radius: 50%;
-  font-size: 0.75rem;
-  font-weight: 600;
-}
-
-.markdown-content ol>li {
-  position: relative;
-  padding-left: 2.25rem;
-}
-
-.markdown-content ol>li>span.flex-shrink-0 {
-  display: none;
-}
-
-/* ═══════════════════════════════════════════════
-   Streaming Cursor — ChatGPT-style blink
-   ═══════════════════════════════════════════════ */
-.streaming-cursor {
-  font-weight: 600;
-  color: #137A3F;
-  animation: cursor-blink 0.8s step-end infinite;
-}
-
-@keyframes cursor-blink {
-
-  0%,
-  100% {
-    opacity: 1;
-  }
-
-  50% {
-    opacity: 0;
-  }
-}
-
-/* ═══════════════════════════════════════════════
-   Thinking Dots — Pre-stream indicator
-   ═══════════════════════════════════════════════ */
-.thinking-dot {
-  animation: thinking-bounce 1.4s infinite ease-in-out both;
-}
-
-.thinking-dot:nth-child(1) {
-  animation-delay: -0.32s;
-}
-
-.thinking-dot:nth-child(2) {
-  animation-delay: -0.16s;
-}
-
-.thinking-dot:nth-child(3) {
-  animation-delay: 0s;
-}
-
-@keyframes thinking-bounce {
-
-  0%,
-  80%,
-  100% {
-    transform: scale(0.6);
-    opacity: 0.4;
-  }
-
-  40% {
-    transform: scale(1.1);
-    opacity: 1;
-  }
-}
-
-/* ═══════════════════════════════════════════════
-   Source Badge Animations
-   ═══════════════════════════════════════════════ */
-.source-badge-enter {
-  animation: source-fade-in 0.3s ease-out forwards;
-}
-
-@keyframes source-fade-in {
-  from {
-    opacity: 0;
-    transform: translateY(8px) scale(0.95);
-  }
-
-  to {
-    opacity: 1;
-    transform: translateY(0) scale(1);
-  }
-}
-
-/* ═══════════════════════════════════════════════
-   Scroll-to-bottom button
-   ═══════════════════════════════════════════════ */
-.scroll-bottom-btn {
-  animation: float-up 0.3s ease-out;
-}
-
-@keyframes float-up {
-  from {
-    opacity: 0;
-    transform: translate(-50%, 10px);
-  }
-
-  to {
-    opacity: 1;
-    transform: translate(-50%, 0);
-  }
-}
-
-/* ═══════════════════════════════════════════════
-   Keyboard shortcut pills
-   ═══════════════════════════════════════════════ */
-kbd {
-  font-family: 'JetBrains Mono', 'Geist Mono', ui-monospace, monospace;
-  font-size: 0.6rem;
-}
-/* Assay type roles */
-.font-display { font-family: var(--font-display); letter-spacing: -0.02em; }
-.font-prose { font-family: var(--font-prose); }
+.working { animation: working 1.4s ease-in-out infinite; }
+@keyframes working { from { transform: translateX(-100%); } to { transform: translateX(300%); } }
+@media (prefers-reduced-motion: reduce) { .working { animation: none; width: 100%; opacity: 0.6; } }

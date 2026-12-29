@@ -75,7 +75,8 @@ async def test_retrieve_and_chat_json(client, auth_headers):
     assert r.status_code == 200 and r.json()["chunks"] == []
     r = await client.post("/chat", headers=auth_headers, json={"query": "What is the hotel limit per night in a Tier 1 city?", "stream": False})
     j = r.json()
-    assert r.status_code == 200 and j["intent"] == "KNOWLEDGE" and j["confidence"] == "high"
+    assert r.status_code == 200 and j["intent"] == "KNOWLEDGE" and j["confidence"] == "low"
+    assert [c["status"] for c in j["claims"]] == ["supported", "unsupported"]   # the scripted answer cites the wrong passage for meals
     assert j["sources"] and j["evidence"] and [c["marker"] for c in j["citations"]] == ["[1]", "[2]"]
     assert j["trace_id"] and (await client.get(f"/traces/{j['trace_id']}", headers=auth_headers)).json()["intent"] == "KNOWLEDGE"
     r = await client.post("/chat", headers=auth_headers, json={"query": "hotel limit", "stream": False, "backend": "mock"})
@@ -125,12 +126,15 @@ async def test_evaluation_endpoints(client, auth_headers, tmp_path, monkeypatch)
     await _upload(client, auth_headers)
     assert (await client.get("/evaluations/not-a-uuid")).status_code == 404
     (tmp_path / "datasets" / "ds.json").write_text(json.dumps([{"question": "hotel limit tier 1 city", "relevant": ["policy.md"], "expected_substrings": ["220"]}]))
-    assert (await client.get("/evaluations/datasets", headers=auth_headers)).json()["datasets"] == [{"name": "ds", "questions": 1}]
+    assert (await client.get("/evaluations/datasets", headers=auth_headers)).json()["datasets"] == [{"name": "ds", "questions": 1, "needs": ["policy.md"]}]
     r = await client.post("/evaluations/run", headers=auth_headers, json={"dataset": "ds", "top_k": 3})
     assert r.status_code == 200, r.text
     assert r.json()["hit_rate"] == 1.0
     runs = (await client.get("/evaluations/runs", headers=auth_headers)).json()["runs"]
     assert len(runs) == 1 and runs[0]["dataset"] == "ds" and "results" not in runs[0]
+    one = (await client.get(f"/evaluations/runs/{runs[0]['run_id']}", headers=auth_headers)).json()
+    assert one["results"][0]["answer"] and one["answer_substring_recall"] is not None      # answers are tested, not only search
+    assert (await client.get("/evaluations/runs/..%2Fsecret", headers=auth_headers)).status_code == 404
     assert (await client.post("/evaluations/run", headers=auth_headers, json={"dataset": "nope"})).status_code == 404
     # no path tricks
     assert (await client.post("/evaluations/run", headers=auth_headers, json={"dataset": "../../backend/main"})).status_code == 400

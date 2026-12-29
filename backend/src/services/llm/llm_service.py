@@ -257,5 +257,7 @@ def set_llm_service(service: Optional[LLMService]) -> None:
 
 
 def get_role_llm(role: str) -> LLMService:
-    """A client bound to an agent role (verifier, browser, expert...)."""
+    """A client bound to an agent role (verifier, browser, expert...). A service set with set_llm_service serves every role."""
+    if _default_llm is not None and type(_default_llm) is not LLMService:
+        return _default_llm
     return LLMService(role=role)

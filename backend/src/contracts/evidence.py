@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 from typing import Any, Dict, Literal, Optional
 
 from pydantic import BaseModel, Field
@@ -33,7 +35,7 @@ class Evidence(BaseModel):
     metadata: Dict[str, Any] = Field(default_factory=dict)
 
     @classmethod
-    def from_chunk(cls, idx: int, chunk: RetrievedChunk, snippet_chars: int = 400) -> "Evidence":
+    def from_chunk(cls, idx: int, chunk: RetrievedChunk, snippet_chars: int = 1600) -> "Evidence":
         return cls(
             id=f"ev_{idx}",
             type="document",
@@ -47,7 +49,7 @@ class Evidence(BaseModel):
                 section=" > ".join(chunk.section_path) if chunk.section_path else None,
                 url=chunk.metadata.get("url"),
             ),
-            snippet=chunk.content[:snippet_chars],
+            snippet=re.sub(r"^Document: [^\n]*\n+", "", chunk.content)[:snippet_chars],
             score=chunk.score,
             rerank_score=chunk.rerank_score,
             backend=chunk.backend,

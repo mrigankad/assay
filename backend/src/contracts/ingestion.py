@@ -26,7 +26,8 @@ class ParsedDocument(BaseModel):
 
     @property
     def total_pages(self) -> int:
-        return len(self.pages)
+        # pages with no text are not in the list, but the reader still counts them
+        return int(self.metadata.get("page_count") or max((p.page for p in self.pages), default=0))
 
     @property
     def text(self) -> str:

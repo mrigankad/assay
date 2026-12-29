@@ -33,7 +33,7 @@ export interface RoleAssignment {
     error: string | null;
 }
 
-export const ROLE_ORDER = ['planner', 'search', 'expert', 'verifier', 'browser', 'vision', 'synthesis', 'embed', 'rerank'] as const;
+export const ROLE_ORDER = ['synthesis', 'planner', 'verifier', 'embed', 'rerank'] as const;
 
 export const providerService = {
     async detected(refresh = false): Promise<DetectedProvider[]> {
@@ -80,7 +80,7 @@ export interface TraceDetail extends TraceSummary {
         steps?: { id: string; tool: string; goal: string; alternate_queries?: string[] }[] };
     tool_calls?: { tool: string; step_id?: string; backend?: string; latency_ms?: number; status?: string;
         input_summary?: string; result_count?: number; error?: string | null }[];
-    extra?: { warnings?: string[]; route_method?: string; backend?: string;
+    extra?: { searches?: string[]; searched_for?: string | null; claims?: { status: string }[]; kind?: string; warnings?: string[]; route_method?: string; backend?: string;
         citations?: { marker: string; evidence_id: string; resolved: boolean }[]; usage?: Record<string, unknown> };
 }
 

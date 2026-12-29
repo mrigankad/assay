@@ -226,7 +226,9 @@ async def get_document_file(document_id: str, db: DbSession, user: OptionalUser,
     if not os.path.exists(path):
         raise HTTPException(status.HTTP_404_NOT_FOUND, "File not found on disk")
     media = {"pdf": "application/pdf", "txt": "text/plain", "md": "text/markdown", "html": "text/html", "csv": "text/csv",
-             "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document"}.get(doc.file_type, "application/octet-stream")
+             "docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+             "xlsx": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+             "pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation"}.get(doc.file_type, "application/octet-stream")
     return FileResponse(path=path, filename=doc.filename, media_type=media)
 
 

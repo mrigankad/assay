@@ -1,8 +1,22 @@
 [
-  {"question": "What is the hotel limit per night in a Tier 1 city?", "relevant": ["policy.md"], "expected_substrings": ["220"], "type": "lookup"},
-  {"question": "How many days do employees have to submit expense claims?", "relevant": ["policy.md"], "expected_substrings": ["30 days"], "type": "lookup"},
-  {"question": "Which expenses are not reimbursable?", "relevant": ["policy.md"], "expected_substrings": ["Alcohol"], "type": "aggregation"},
-  {"question": "Compare the hotel limits for Tier 1 cities and other cities", "relevant": ["policy.md"], "expected_substrings": ["220", "150"], "type": "comparative"},
-  {"question": "How much annual leave do full-time employees get?", "relevant": ["handbook.md"], "expected_substrings": ["24 days"], "type": "lookup"},
-  {"question": "How many days per week can employees work remotely?", "relevant": ["handbook.md"], "expected_substrings": ["three days"], "type": "lookup"}
+  {"question": "Is the price increase capped?", "relevant": ["kestrel_supply_agreement.pdf#p3"], "expected_substrings": ["not capped|not be capped|no cap|uncapped"], "type": "lookup"},
+  {"question": "How long does Orrin have to pay an invoice?", "relevant": ["kestrel_supply_agreement.pdf#p1"], "expected_substrings": ["45 days"], "type": "lookup"},
+  {"question": "How much notice is needed to end the agreement?", "relevant": ["kestrel_supply_agreement.pdf#p2"], "expected_substrings": ["90 days"], "type": "lookup"},
+  {"question": "What does 4 mm hot rolled coil cost per tonne?", "relevant": ["kestrel_supply_agreement.pdf#p4"], "expected_substrings": ["615"], "type": "lookup"},
+  {"question": "What was capital expenditure in FY26, and how did it change?", "relevant": ["orrin_annual_report_extract.pdf#p2"], "expected_substrings": ["6215", "4108"], "type": "calculation"},
+  {"question": "What was the operating margin in FY26?", "relevant": ["orrin_annual_report_extract.pdf#p2"], "expected_substrings": ["13.5%|13.47%"], "type": "calculation"},
+  {"question": "Did gross profit rise or fall in FY26?", "relevant": ["orrin_annual_report_extract.pdf#p2"], "expected_substrings": ["32460", "fell|decreas|declin|down|lower"], "type": "comparative"},
+  {"question": "Will Orrin open a second plant?", "relevant": ["orrin_annual_report_extract.pdf#p1"], "expected_substrings": ["may|might|possib|not committed|no commitment", "board"], "type": "careful_wording"},
+  {"question": "What would the 18% adjustment do to the price of 2 mm hot rolled coil?", "relevant": ["kestrel_supply_agreement.pdf#p4"], "expected_substrings": ["755.2"], "type": "calculation"},
+  {"question": "How many people does Orrin employ?", "relevant": [], "expected_substrings": ["not |no "], "type": "not_there"},
+  {"sentence": "Late payments bear interest at 6% a year.", "holds": true, "type": "true_sentence"},
+  {"sentence": "Gross margin was 37.9% in Q3, down from 41.2%.", "holds": true, "type": "true_sentence"},
+  {"sentence": "Either party can end the agreement with 90 days' written notice after the first anniversary.", "holds": true, "type": "true_sentence"},
+  {"sentence": "Revenue grew by about 6.4% in FY26.", "holds": true, "type": "true_sentence"},
+  {"sentence": "Orrin pays invoices within 30 days.", "holds": false, "type": "planted_mistake"},
+  {"sentence": "Price adjustments are capped at 5% a quarter.", "holds": false, "type": "planted_mistake"},
+  {"sentence": "The company will open a second plant in 2027.", "holds": false, "type": "planted_mistake"},
+  {"sentence": "Gross margin rose from 37.9% to 41.2% in Q3.", "holds": false, "type": "planted_mistake"},
+  {"sentence": "Dividends paid were EUR 3.0 million in FY25.", "holds": false, "type": "planted_mistake"},
+  {"sentence": "Orrin employs 412 people in Lyon.", "holds": false, "type": "planted_mistake"}
 ]

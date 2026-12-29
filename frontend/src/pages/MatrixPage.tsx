@@ -68,7 +68,6 @@ export function MatrixPage() {
                 <div className="mx-auto flex max-w-[1180px] flex-col gap-[22px] px-6 py-9 lg:px-12">
                     <header className="flex flex-wrap items-end justify-between gap-4">
                         <div className="flex flex-col gap-2">
-                            <span className="text-[13px] text-body">Workspace · Matrix · {docs.length} documents × {questions.length} questions</span>
                             <h1 className="font-display text-[34px] font-bold leading-none">Same questions, every document</h1>
                         </div>
                         <div className="flex gap-2">
